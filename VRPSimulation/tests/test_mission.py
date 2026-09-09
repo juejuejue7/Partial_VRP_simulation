@@ -339,7 +339,20 @@ def test_projection_is_never_occupied(res):
 def test_planner_uses_both_follower_positions(mw):
     """§4:规划要用**两台**的当前位置(否则 min-max 无从谈起)。
 
-    把另一台挪到目标群正中,请求方的路线应当变短(活被分走了)。
+    把另一台挪到目标群正中,**队友那条路线应当变长**(活分给它了)。
+
+    ⚠ 这里**不能**断言"请求方的路线变短"。实测(池 9 点,窗口 N∈[350,450]):
+
+        求解器   坐标      far          near
+        greedy   配准前    (5, 0)  ->   (3, 5)     请求方变少
+        greedy   配准后    (5, 0)  ->   (5, 4)     请求方不变
+        exact    配准前    (5, 0)  ->   (5, 4)     请求方不变
+        exact    配准后    (5, 0)  ->   (5, 4)     请求方不变
+
+    请求方本来就**没有超载**(截断上限 5),队友近了只是把**剩下**的 4 个
+    接走,请求方没有理由变少。"请求方变少"只在「贪心 + 配准前坐标」这一个
+    组合下偶然成立 —— 它是巧合,不是性质。真正证明"用上了队友位置"的是
+    队友那条路线从 0 变成 4,这一条在四种组合下全部成立。
     """
     ds = mw.dataset
     region = mothra_window_config()
@@ -361,7 +374,6 @@ def test_planner_uses_both_follower_positions(mw):
 
     far = _plan([0.0, 0.0])
     near = _plan([420.0, 85.0])
-    assert near[0].n_real < far[0].n_real, "队友近了却没分走活,说明没用上它的位置"
     # 队友那条路线现在也真的下发了(D15:不再算完就扔)
     assert near[1].n_real > far[1].n_real
 

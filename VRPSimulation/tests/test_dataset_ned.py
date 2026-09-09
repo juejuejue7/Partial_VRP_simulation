@@ -67,8 +67,15 @@ def test_select_preserves_ned_and_fields(ds):
 
 
 def test_depth_is_down_positive(ds):
-    """D 向下为正:海底在海面下 ~2.25 km ⇒ 全为大正数。"""
-    assert ds.depth_D_m.min() > 2250.0
+    """D 向下为正:海底在海面下 ~2.25 km ⇒ 全为大正数。
+
+    ⚠ 下界 2240 而非 2250:`eff692b`(2026-09-04 刚体配准到多波束地形)把
+    热液口移到局部地形高点上,28 点的 `seafloor_depth_m` 全部变浅
+    1.47~17.27 m(中位 7.69 m),最浅一点到 2245.923 m。配准的目标函数
+    就是「minimises sum of detrended residuals」⇒ 变浅是**预期行为**,
+    不是数据损坏。本断言测的是**符号与量级**,不是精确区间。
+    """
+    assert ds.depth_D_m.min() > 2240.0
     assert ds.depth_D_m.max() < 2290.0
 
 
