@@ -91,8 +91,10 @@ def feasibility_estimate(world: MothraWorld, cfg: MissionConfig) -> Dict[str, An
 
     ds = world.dataset
     starts = [np.asarray(s, dtype=FLOAT).reshape(2) for s in cfg.follower_starts_ned]
+    # ⚠ 全体目标(n=22..66)⇒ 必然走 ortools,且这是**离线**的一次性参照量
+    #   (不在仿真时间轴上),故取 `global_vrp_time_limit_s` 而非在线预算(D24)。
     routes, solver = solve_minmax_vrp_from(starts, list(ds.targets_ned),
-                                           time_limit_s=cfg.vrp_time_limit_s,
+                                           time_limit_s=cfg.global_vrp_time_limit_s,
                                            span_coefficient=cfg.vrp_span_coefficient,
                                            exact_max_targets=cfg.vrp_exact_max_targets,
                                            gls_lambda=cfg.vrp_gls_lambda,

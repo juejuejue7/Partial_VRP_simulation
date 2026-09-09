@@ -131,7 +131,16 @@ class TwoPhaseConfig:
 
     @property
     def vrp_time_limit_s(self) -> float:
-        return self.base.vrp_time_limit_s
+        """阶段2 那**一次**全局求解的 ortools 预算 = `base.global_vrp_time_limit_s`。
+
+        D24:预算按**求解时机**分成在线/离线两个字段,二段式取离线那个 —— 它按
+        口径 T2 在下水前一次性算好,没有规划周期约束,可以给足 30 s;本文提案的
+        局部VRP 每 `plan_period_s` 解一轮,只能拿在线预算 `base.vrp_time_limit_s`。
+
+        ⚠ 仍然**不在本类里另立数字**:两个值都住在 `MissionConfig`,
+          "配置相同是结构保证"这条不变(见本文件开头)。
+        """
+        return self.base.global_vrp_time_limit_s
 
     @property
     def vehicle_cfg(self) -> MissionConfig:

@@ -85,7 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--solver", choices=("exact", "ortools", "greedy"),
                     default=d.solver,
                     help="求解器口径(D21):exact=小规模池走 Held-Karp 精确最优、超阈值退 ortools;ortools=一律元启发式(消融对照);greedy=确定性贪心")
-    ap.add_argument("--vrp-time-limit", type=float, default=d.vrp_time_limit_s)
+    ap.add_argument("--vrp-time-limit", type=float, default=d.vrp_time_limit_s,
+                    help="局部VRP **每一轮**(在线)的 ortools 预算 [s]。必须 <= 规划周期。"
+                         "⚠ 七场景实测池上限 13 ⇒ 全部走精确解,本值一次都没被读到(D24)")
+    ap.add_argument("--global-vrp-time-limit", type=float,
+                    default=d.global_vrp_time_limit_s,
+                    help="**二段式阶段2** 那一次全局 VRP(离线)的预算 [s]。n=22..66 "
+                         "远超精确解阈值 ⇒ 必走 ortools,实测每次都吃满(D24)")
     ap.add_argument("--max-time", type=float, default=8000.0)
     # 缺省 None ⇒ main() 按 --scenario 拼成 <root>/scenarios/<id>/
     ap.add_argument("--logs-dir", default=None)
@@ -107,6 +113,7 @@ def compare_command(args) -> str:
             f" --dwell {args.dwell:g}"
             f" --solver {args.solver}"
             f" --vrp-time-limit {args.vrp_time_limit:g}"
+            f" --global-vrp-time-limit {args.global_vrp_time_limit:g}"
             f" --max-time {args.max_time:g}")
 
 
@@ -396,7 +403,7 @@ def write_report(rows: List[Dict[str, Any]], path: str, args,
         act = [r for r in vrp_recs if r["pool_size"] > 0]
         vs = next((s for s in plan_cost if s["scenario"] == SCENARIO_VRP), None)
         if vs and len(act) >= 2:
-            budget = float(args.vrp_time_limit)
+            budget = float(args.vrp_time_limit)      # 在线预算(局部VRP 侧的叙述)
             rr = _pearson([r["pool_size"] for r in act],
                           [r["solve_wall_s"] for r in act])
             over = [r for r in act if r["solve_wall_s"] > budget * 1.05]
@@ -618,8 +625,12 @@ def main() -> None:
     # 三方法共用同一份运动学/场景参数(D14/D19 的"配置相同是结构保证")。
     # Follower 起点按初始窗口两侧推导 —— 与 04_run_mission.py 同一规则,
     # 否则宽场地上一台开场就要空跑几百米,三方法的对比会被起点差异污染。
+    # ⚠ 两个预算都在 `shared` 里 —— 三方法拿到的**是同一份配置**(D19 的"配置相同是
+    #   结构保证")。局部VRP 与二段式拿到不同的秒数不是因为在这里分了叉,而是因为
+    #   契约按**求解时机**把预算分成了在线/离线两个字段,各自去读自己那个(D24)。
     shared = dict(follower_speed_mps=args.follower_speed, dwell_time_s=args.dwell,
                   solver=args.solver, vrp_time_limit_s=args.vrp_time_limit,
+                  global_vrp_time_limit_s=args.global_vrp_time_limit,
                   max_mission_time_s=args.max_time,
                   follower_starts_ned=follower_starts_flanking_window(
                       mw.world, MissionConfig().window_width_m))

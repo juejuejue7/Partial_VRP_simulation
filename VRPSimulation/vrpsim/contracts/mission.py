@@ -265,17 +265,32 @@ class MissionConfig:
     #
     # 兜底的 ortools 保持独立可选(`solver="ortools"`),供消融对照。
     #
-    # vrp_time_limit_s:单次 ortools 求解的**挂钟**预算。
-    #   ⚠ 只对 ortools 有意义;精确解的耗时是 k 的确定函数,与本字段无关。
+    # --- ortools 挂钟预算:**在线**与**离线**分成两个字段(D24)---------------
+    #   两者都只对 ortools 有意义;精确解的耗时是 k 的确定函数,与它们无关。
     #   ⚠ GLS 是跑满预算才停的元启发式 —— "实测耗时吃满预算"是它的正常行为,
     #     **不是**收敛不足的证据,别拿它当难度指标。
-    #   取 30 s 的依据(2026-08-25 人工裁决):二段式全局VRP(n=46..66)在 1 s 下
-    #   远未收敛,最长单机航程比 10 s 的解虚高 13~34%(mef 1405→928 m,
-    #   sparse_2 1496→1323 m,dense_2 1219→959 m);10 s 已基本收敛,30 s 再留余量。
-    #   相对几千秒的任务时长,这点挂钟开销可忽略。
-    #   ⚠ 局部VRP 侧几乎用不到它 —— 七个场景 775 次求解,池大小上限 13,
-    #     全部走精确解;它只在池顶破阈值时才生效。
-    vrp_time_limit_s: float = 30.0
+    #   ⚠ 分家的依据是**求解发生的时机**(在线逐轮 / 离线一次),不是"哪个方法"。
+    #     别在调用方写成按方法分支 —— 分流只许按结构量,不许按身份(同 D21)。
+    #
+    # vrp_time_limit_s:**在线**预算 —— 局部VRP 每一轮。
+    #   每 `plan_period_s`(七场景实跑 15 s)解一次,本轮必须在下一轮到来前结束,
+    #   故它受规划周期硬约束:`__post_init__` 校验 <= plan_period_s。
+    #   取 2 s 的依据(2026-08-31 人工裁决):七场景 775 次局部求解**全部**走精确解
+    #   (池上限 13 = `vrp_exact_max_targets`),最坏 98.5 ms,本字段一次都没被读到。
+    #   它是**池顶破阈值时的兜底闸门**,把最坏挂钟开销钉在规划周期的 ~1/7,
+    #   而不是让在线回路去等一个按几千秒任务尺度选的 30 s。
+    #   ⇒ 由 30 改 2 不改变现有七场景的任何数字(逐位比对见 D24)。
+    #
+    # global_vrp_time_limit_s:**离线**预算 —— 一次性全局 VRP。
+    #   两个用处都在仿真时间轴之外、可以在下水前算好:
+    #     (a) 二段式基线阶段2 的那**一次**全局求解(`twophase.py`,口径 T2);
+    #     (b) `mission.feasibility_estimate` 的 `t_route_reference_s` 参照量。
+    #   没有周期约束 ⇒ 可以给足。取 30 s 的依据(2026-08-25 人工裁决):
+    #   全局VRP(n=46..66)在 1 s 下远未收敛,最长单机航程比 10 s 的解虚高
+    #   13~34%(mef 1405→928 m,sparse_2 1496→1323 m,dense_2 1219→959 m);
+    #   10 s 已基本收敛,30 s 再留余量。相对几千秒的任务时长这点挂钟开销可忽略。
+    vrp_time_limit_s: float = 2.0
+    global_vrp_time_limit_s: float = 30.0
     vrp_exact_max_targets: int = 13      # 精确解的池上限(见下表)
     vrp_gls_lambda: float = 100.0        # ortools GLS 惩罚系数(默认 0.1 太小,见上)
     vrp_span_coefficient: int = 1000     # min-max 强度,同 msim ortools_vrp
@@ -312,6 +327,17 @@ class MissionConfig:
             raise ValueError(
                 f"规划下发时延 {self.plan_latency_s:.3f} s 长于规划周期 "
                 f"{self.plan_period_s:.3f} s。")
+        if self.vrp_time_limit_s <= 0.0:
+            raise ValueError(f"vrp_time_limit_s 必须为正: {self.vrp_time_limit_s}")
+        if self.global_vrp_time_limit_s <= 0.0:
+            raise ValueError("global_vrp_time_limit_s 必须为正: "
+                             f"{self.global_vrp_time_limit_s}")
+        if self.vrp_time_limit_s > self.plan_period_s + 1e-9:
+            # D24:在线预算不能超过规划周期 —— 上一轮还没解完下一轮就到了。
+            raise ValueError(
+                f"局部VRP 的在线求解预算 {self.vrp_time_limit_s:.3f} s 超过规划周期 "
+                f"{self.plan_period_s:.3f} s。一次性全局求解请改用 "
+                f"global_vrp_time_limit_s(当前 {self.global_vrp_time_limit_s:.3f} s)。")
 
     @property
     def n_followers(self) -> int:

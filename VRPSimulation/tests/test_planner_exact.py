@@ -197,20 +197,71 @@ def test_exact_stays_within_the_planning_cycle_at_the_threshold():
 
 
 # ======================================================================
-# 4. 预算口径:两个 VRP 方法共用同一个数字(结构保证,不是人工同步)
+# 4. 预算口径(D24):按**求解时机**分成在线 / 离线两个字段
 # ======================================================================
-def test_solver_budget_is_shared_by_both_vrp_methods():
+# 在线 = 局部VRP 每 `plan_period_s` 解一轮 ⇒ 预算受规划周期硬约束,取 2 s;
+# 离线 = 二段式阶段2 与 feasibility_estimate 的一次性全局求解 ⇒ 无约束,取 30 s。
+# 分家的依据是**时机**不是**方法**:两个数字都住在 MissionConfig,调用方各读各的,
+# 没有任何一处写 `if 是二段式`。
+def test_online_and_offline_budgets_are_separate_fields():
+    d = MissionConfig()
+    assert d.vrp_time_limit_s == 2.0, "局部VRP 的在线预算"
+    assert d.global_vrp_time_limit_s == 30.0, "一次性全局求解的离线预算"
+
+
+def test_twophase_reads_the_offline_budget_not_the_online_one():
+    """二段式阶段2 只解一次、下水前算好(口径 T2)⇒ 必须拿离线那个。"""
     from vrpsim.contracts.twophase import TwoPhaseConfig
-    base = MissionConfig(vrp_time_limit_s=7.0)
-    assert TwoPhaseConfig(base=base).vrp_time_limit_s == 7.0
+    base = MissionConfig(vrp_time_limit_s=3.0, global_vrp_time_limit_s=41.0)
+    assert TwoPhaseConfig(base=base).vrp_time_limit_s == 41.0
 
 
-def test_default_budget_is_thirty_seconds():
-    """二段式全局VRP(n=46..66)实测 1 s 远未收敛:最长单机航程虚高 13~34%。
+def test_offline_budget_still_lives_in_mission_config():
+    """`TwoPhaseConfig` **不另立字段**:改 base 的离线预算,二段式跟着变。
 
-    人工裁决(2026-08-25):直接给 30 s —— 相对几千秒的任务时长可忽略。
+    这条守的是 D19「配置相同是结构保证,不是人工同步的数字」——
+    一旦有人把 30.0 硬写进 TwoPhaseConfig,就出现第二个真相源。
     """
-    assert MissionConfig().vrp_time_limit_s == 30.0
+    import dataclasses
+    from vrpsim.contracts.twophase import TwoPhaseConfig
+    names = {f.name for f in dataclasses.fields(TwoPhaseConfig)}
+    assert "vrp_time_limit_s" not in names
+    assert "global_vrp_time_limit_s" not in names
+
+
+def test_feasibility_estimate_uses_the_offline_budget():
+    """`t_route_reference_s` 对**全体**目标解一次全局 VRP,且不在仿真时间轴上。
+
+    它跟二段式同规模(n=22..66 ⇒ 必走 ortools),所以必须跟二段式同一个预算 ——
+    否则把在线预算降到 2 s 会顺手把这个参照量弄得欠收敛(实测 1 s 虚高 13~34%)。
+    """
+    import inspect
+    from vrpsim import mission as m
+    src = inspect.getsource(m.feasibility_estimate)
+    assert "cfg.global_vrp_time_limit_s" in src
+    assert "time_limit_s=cfg.vrp_time_limit_s" not in src
+
+
+def test_online_budget_may_not_exceed_the_planning_period():
+    """在线预算 > 规划周期 ⇒ 上一轮还没解完下一轮就到了,构造配置时就该炸。"""
+    with pytest.raises(ValueError, match="在线求解预算"):
+        MissionConfig(vrp_time_limit_s=20.0, plan_period_s=15.0)
+    MissionConfig(vrp_time_limit_s=15.0, plan_period_s=15.0)      # 相等 = 允许
+
+
+def test_online_budget_is_never_read_at_the_measured_pool_sizes():
+    """七场景实测池上限 13 = `vrp_exact_max_targets` ⇒ 全部走精确解。
+
+    这正是"把 30 改成 2 不动任何数字"的理由:在线预算是**兜底闸门**,
+    只有池顶破阈值才生效。阈值处走精确解、阈值 +1 才落到 ortools。
+    """
+    rng = np.random.default_rng(20260831)
+    cap = MissionConfig().vrp_exact_max_targets
+    starts, tg = _random_case(rng, cap)
+    assert solve_minmax_vrp_from(starts, tg, solver="exact")[1] == "exact"
+    starts, tg = _random_case(rng, cap + 1)
+    assert solve_minmax_vrp_from(starts, tg, time_limit_s=0.2,
+                                 solver="exact")[1] in ("ortools", "greedy")
 
 
 # ======================================================================

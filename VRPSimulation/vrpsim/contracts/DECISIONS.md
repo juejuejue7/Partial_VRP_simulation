@@ -1521,6 +1521,73 @@ ground truth。
 
 ---
 
+## D24 — OR-Tools 挂钟预算按**求解时机**分家：在线 2 s / 离线 30 s（2026-08-31 人工裁决）
+
+**人工需求原文**：「以防万一某些情况下局部VRP出现较长的求解耗时，所以请你修改机制，
+让局部VRP的时候 or-tools 预算改为 2s，而二段式的时候依旧为 30s。」
+
+### 改前的状态
+
+D21 把 `vrp_time_limit_s` 定为 **30 s**，并且它是**一个字段被两个方法共用**：
+`TwoPhaseConfig.vrp_time_limit_s` 只是代理 `base.vrp_time_limit_s` 的 property。
+30 s 这个数字是**按二段式的规模选的**（n=46~66 在 1 s 下远未收敛，最长单机航程虚高
+13~34%），却同时挂在了每 15 s 就要解一轮的在线回路上 —— 一旦局部池顶破精确解阈值，
+在线回路理论上可以卡 30 s，是规划周期的 2 倍。这是个**没被触发过的隐患**，不是 bug。
+
+### 裁决
+
+预算按**求解发生的时机**拆成两个字段，都留在 `MissionConfig`（不许下放到
+`TwoPhaseConfig`，否则出现第二个真相源，违反 D19「配置相同是结构保证」）：
+
+| 字段 | 值 | 谁读 | 约束 |
+|---|---|---|---|
+| `vrp_time_limit_s` | **2.0 s** | `planner.plan_round` —— 局部VRP **每一轮** | **在线**：必须 ≤ `plan_period_s`，`__post_init__` 校验 |
+| `global_vrp_time_limit_s` | **30.0 s** | `twophase.run_twophase` 阶段2；`mission.feasibility_estimate` | **离线**：一次性、下水前算好，无周期约束 |
+
+**分家的依据是时机，不是方法。** 调用方没有任何一处写 `if 是二段式` —— 每个调用点
+按自己是"在线逐轮"还是"离线一次"去读对应字段，与 D21「分流由问题规模决定，不由方法
+身份决定」是同一条原则。`feasibility_estimate` 跟着走离线预算正是这条原则的体现：
+它和二段式毫无关系，但它同样是**对全体目标解一次、不在仿真时间轴上**，所以归离线。
+
+### 2 s 这个数字的依据
+
+七场景 775 次局部求解，池大小上限 **13 = `vrp_exact_max_targets`**，**全部走 Held-Karp
+精确解**，最坏 **98.5 ms**（high_rise），均值 0.0~1.9 ms。
+⇒ 本字段在现有全部实验里**一次都没有被读到**。它是**池顶破阈值时的兜底闸门**：
+把最坏在线挂钟开销钉在规划周期（15 s）的 ~1/7，而不是让在线回路去等一个按几千秒
+任务尺度选出来的 30 s。
+
+### 逐位验证：这次改动不动任何数字
+
+用 mothra 以新代码重跑一遍 `09_compare_methods.py`（`--vrp-time-limit` 取新默认 2、
+`--global-vrp-time-limit` 30），与仓库里已有的记录逐数组比对：
+
+| 文件 | 数组数 | 结果 |
+|---|---|---|
+| `mission.npz` | 21 | **20 个逐位相同**；唯一有差的是 `plan_stats` 的第 7 列 = `solve_wall_s`，最大差 **0.42 ms** |
+| `twophase.npz` | 10 | **9 个逐位相同**（含 routes 与全部轨迹）；唯一有差的是 `meta["solve_wall_s"]`：33.47 → 30.06 s |
+
+两处差异都是 `time.perf_counter` 的**挂钟**量，D15/D19 已明文定性为「不进入仿真时间轴、
+不进入任何数值结论」。二段式的实测耗时仍是 30.06 s ⇒ **离线预算确实还是 30 s**。
+⇒ **七场景无需重跑**，已发布的图与指标全部继续有效。
+
+### 落地
+
+- `contracts/mission.py`：新增 `global_vrp_time_limit_s`；`vrp_time_limit_s` 30 → 2；
+  `__post_init__` 新增三条校验（两个预算为正；在线预算 ≤ 规划周期）。
+- `contracts/twophase.py`：`vrp_time_limit_s` property 改代理 `base.global_vrp_time_limit_s`。
+- `mission.py`：`feasibility_estimate` 改读 `global_vrp_time_limit_s`。
+- `scripts/04, 08, 09`：新增 `--global-vrp-time-limit`；两个复现命令生成器一起吐出新参数
+  （它们是「由实际用的参数生成，不手写」，漏一个就漂移）。
+- `scripts/11`：求解器口径表的脚注改成双预算叙述。
+
+**守護**：`tests/test_planner_exact.py` 第 4 节重写为 6 项 —— 两个默认值、二段式读离线
+预算、`TwoPhaseConfig` 不得自立这两个字段（`dataclasses.fields` 断言）、
+`feasibility_estimate` 读离线预算（源码断言）、在线预算 > 规划周期必炸、阈值处走精确解
+而阈值 +1 落 ortools。全套 **337 passed / 1 skipped**。
+
+---
+
 ---
 
 ## 待裁决（提交人工，未决前不许自行实现）

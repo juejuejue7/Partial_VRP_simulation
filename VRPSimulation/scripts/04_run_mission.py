@@ -110,8 +110,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "默认 0 = 解析确定量,非估计")
     ap.add_argument("--seed", type=int, default=d.seed, help="漂移方向的随机种子")
     ap.add_argument("--vrp-time-limit", type=float, default=d.vrp_time_limit_s,
-                    help="ortools 每次求解的时间预算 [s]。⚠ 实测求解耗时几乎总会吃满"
-                         "这个预算,想看问题难度的真实差异要把它调小")
+                    help="局部VRP **每一轮**(在线)的 ortools 预算 [s]。必须 <= 规划周期。"
+                         "⚠ 池 <= vrp_exact_max_targets 时走精确解,本值读都不读;"
+                         "它只是池顶破阈值时的兜底闸门(D24)")
+    ap.add_argument("--global-vrp-time-limit", type=float,
+                    default=d.global_vrp_time_limit_s,
+                    help="**一次性全局** VRP(离线)的 ortools 预算 [s]。本脚本里只影响 "
+                         "feasibility_estimate 的 t_route_reference_s 参照量(D24)")
     ap.add_argument("--max-time", type=float, default=d.max_mission_time_s,
                     help="仿真时钟上限 [s];跑到这里还没正常终止会明确告警")
     ap.add_argument("--no-dwell-at-projection", action="store_true",
@@ -158,6 +163,7 @@ def main() -> None:
         dt_s=args.dt,
         solver=args.solver,
         vrp_time_limit_s=args.vrp_time_limit,
+        global_vrp_time_limit_s=args.global_vrp_time_limit,
         max_mission_time_s=args.max_time,
         nav_drift_frac_of_distance=args.nav_drift,
         seed=args.seed,

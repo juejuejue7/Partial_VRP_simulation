@@ -77,7 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--solver", choices=("exact", "ortools", "greedy"),
                     default=d.solver,
                     help="求解器口径(D21):exact=小规模池走 Held-Karp 精确最优、超阈值退 ortools;ortools=一律元启发式(消融对照);greedy=确定性贪心")
-    ap.add_argument("--vrp-time-limit", type=float, default=d.vrp_time_limit_s)
+    ap.add_argument("--vrp-time-limit", type=float, default=d.vrp_time_limit_s,
+                    help="局部VRP 每一轮(在线)的 ortools 预算 [s],必须 <= 规划周期(D24)")
+    ap.add_argument("--global-vrp-time-limit", type=float,
+                    default=d.global_vrp_time_limit_s,
+                    help="一次性全局 VRP(离线)的预算 [s];本脚本里只影响 "
+                         "time_efficiency 的分子 t_mission_reference_s(D24)")
     ap.add_argument("--max-time", type=float, default=6000.0,
                     help="仿真时钟上限 [s];Leader 慢 + 停船等待会让任务变长")
     ap.add_argument("--logs-dir", default=LOGS_DIR)
@@ -210,6 +215,7 @@ def mission_command(row: Dict[str, Any], args, logs_dir: str) -> str:
             f"{wait_flags}"
             f" --solver {args.solver}"
             f" --vrp-time-limit {args.vrp_time_limit:g}"
+            f" --global-vrp-time-limit {args.global_vrp_time_limit:g}"
             f" --max-time {args.max_time:g}"
             f" --out {logs_dir}/{row['run_id']}/mission.npz")
 
@@ -226,6 +232,7 @@ def sweep_command(args) -> str:
             f" --follower-speed {args.follower_speed:g}"
             f" --usbl-period {args.usbl_period:g} --dwell {args.dwell:g}"
             f" --solver {args.solver} --vrp-time-limit {args.vrp_time_limit:g}"
+            f" --global-vrp-time-limit {args.global_vrp_time_limit:g}"
             f" --max-time {args.max_time:g}")
 
 
@@ -505,6 +512,7 @@ def main() -> None:
             leader_wait_on_lagging_follower=wait,
             leader_wait_on_endangered_target=wait,
             solver=args.solver, vrp_time_limit_s=args.vrp_time_limit,
+            global_vrp_time_limit_s=args.global_vrp_time_limit,
             max_mission_time_s=args.max_time)
 
         # 时间效率的分母只随速度变,按速度对缓存,免得每组都多解一次全局 VRP

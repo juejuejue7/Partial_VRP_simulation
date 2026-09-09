@@ -89,9 +89,14 @@ def solver_provenance(buf) -> None:
     print(f"\n⚠ 口径 = `solver={d.solver}`：2 台车且池 ≤ "
           f"`vrp_exact_max_targets={d.vrp_exact_max_targets}` 走 Held-Karp **精确最优**"
           f"（构造性确定，同输入必同输出）；超阈值退 OR-Tools"
-          f"（预算 `vrp_time_limit_s={d.vrp_time_limit_s:g} s`、"
-          f"`vrp_gls_lambda={d.vrp_gls_lambda:g}`）。"
-          f"二段式は全体目标（46~66 点）を一度に解くので**必ず** OR-Tools 側。"
+          f"（GLS 惩罚系数 `vrp_gls_lambda={d.vrp_gls_lambda:g}`）。"
+          f"OR-Tools の挂钟预算は**求解时机で二本立て**（D24）："
+          f"局部VRP は毎ラウンド解く**在线**なので "
+          f"`vrp_time_limit_s={d.vrp_time_limit_s:g} s`（規劃周期以下）、"
+          f"二段式は潜航前に一度だけ解く**离线**なので "
+          f"`global_vrp_time_limit_s={d.global_vrp_time_limit_s:g} s`。"
+          f"二段式は全体目标（46~66 点）を一度に解くので**必ず** OR-Tools 側、"
+          f"局部VRP は池 ≤ 13 で**全ラウンド精确解**（在线预算は読まれない）。"
           f"詳細と実測根拠は `contracts/DECISIONS.md` の **D21**。\n", file=buf)
 
 
