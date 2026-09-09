@@ -1581,7 +1581,10 @@ def mw():
     return build_mothra_world()
 
 
-FAST = dict(dt_s=0.5)
+FAST = dict(dt_s=0.5, max_mission_time_s=20000.0)
+# ⚠ 必须显式抬高时限:MissionConfig 默认 3600 s,而单机自適応在 mothra 上
+#   粗估约 3900 s(测线 1000 + dwell 220 + 6 次绕路切换 1200 + 绕路航程 1500),
+#   用默认值会让下面多个测试因超时假红。20000 s 是宽松上界,不影响任何数值。
 
 
 def test_north_segments_partition_without_gap_or_overlap():
@@ -1900,20 +1903,48 @@ East 分带会造成 n 重冗余且探査时间不缩短;North 分段零冗余�
 
 **Interfaces:**
 - Consumes: 无
-- Produces: `SCENARIO_ADAPTIVE = "adaptive"`;`ALL_SCENARIOS` 含 4 项
+- Produces: `SCENARIO_ADAPTIVE = "adaptive"`;**新增** `ALL_ARMS`(4 元);
+  `ALL_SCENARIOS` **保持 3 元不变**
+
+> ### ⚠ 控制器裁决 R1(优先于本任务下文的任何相反写法)
+>
+> 本任务**不得**把 `ALL_SCENARIOS` 由 3 扩到 4。实测该符号是**三方法表的载荷**:
+> `scripts/09_compare_methods.py:500,517,724,751`、`tests/test_report.py:74,87,98`、
+> `tests/test_metrics.py:393,405` 都用它驱动三方法表。扩容会让三方法表多出一个
+> 无数据的 adaptive 列,并因均衡族不再"适用于全部四方"而把整族挤出三方法表 ——
+> 违反全局约束「不改 ①②③ 的数值行为」。
+>
+> 正确做法:
+> - `ALL_SCENARIOS` 保持 `(vrp, twophase, lawnmower)` **3 元**
+> - 新增 `ALL_ARMS = ALL_SCENARIOS + (SCENARIO_ADAPTIVE,)` **4 元**
+> - `MetricSpec.applies_to` 的**默认值改为 `ALL_ARMS`** ⇒ 默认指标四方通用
+> - 均衡族显式 `applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)`
+> - ⇒ `metrics_for(*ALL_SCENARIOS)`(3 参)行为**逐位不变**,均衡族仍在三方法表内
+> - `17_compare_arms.py`(Task 9)用 `ALL_ARMS`
 
 - [ ] **Step 1: 追加失败测试到 `tests/test_metrics.py`**
 
 ```python
 # ---------------- D27:四方法扩展 ----------------
 def test_adaptive_scenario_is_registered():
-    from vrpsim.contracts.metrics import (ALL_SCENARIOS, SCENARIO_ADAPTIVE,
-                                          SCENARIO_NAMES, SCENARIO_NAMES_EN)
+    from vrpsim.contracts.metrics import (ALL_ARMS, ALL_SCENARIOS,
+                                          SCENARIO_ADAPTIVE, SCENARIO_NAMES,
+                                          SCENARIO_NAMES_EN)
     assert SCENARIO_ADAPTIVE == "adaptive"
-    assert len(ALL_SCENARIOS) == 4
-    assert SCENARIO_ADAPTIVE in ALL_SCENARIOS
+    assert len(ALL_ARMS) == 4 and SCENARIO_ADAPTIVE in ALL_ARMS
     assert SCENARIO_ADAPTIVE in SCENARIO_NAMES
     assert SCENARIO_ADAPTIVE in SCENARIO_NAMES_EN
+    # R1:三方法表的载荷符号必须原样 3 元,否则 09/report 的表会静默变形
+    assert ALL_SCENARIOS == ("vrp", "twophase", "lawnmower")
+
+
+def test_all_scenarios_stays_three_and_keeps_balance_family():
+    """R1 的核心守护:三方法表的列集合不因扩展而改变。"""
+    from vrpsim.contracts.metrics import ALL_SCENARIOS, metrics_for
+    keys = {m.key for m in metrics_for(*ALL_SCENARIOS)}
+    for k in ("jain_fairness", "jain_fairness_time",
+              "load_imbalance_distance_frac", "load_imbalance_time_frac"):
+        assert k in keys, f"{k} 被挤出了三方法表 —— ALL_SCENARIOS 被扩容了"
 
 
 def test_balance_family_structurally_excluded_from_adaptive():
@@ -1932,8 +1963,8 @@ def test_core_metrics_still_apply_to_adaptive():
 
 
 def test_metrics_for_four_methods_excludes_balance_and_time_efficiency():
-    from vrpsim.contracts.metrics import ALL_SCENARIOS, metrics_for
-    keys = {m.key for m in metrics_for(*ALL_SCENARIOS)}
+    from vrpsim.contracts.metrics import ALL_ARMS, metrics_for
+    keys = {m.key for m in metrics_for(*ALL_ARMS)}
     assert "t_per_target_s" in keys
     assert "time_efficiency" not in keys
     assert "load_imbalance_time_frac" not in keys
@@ -1966,8 +1997,11 @@ SCENARIO_VRP = "vrp"              # 本文提案:局部VRP(探査と観測が**�
 SCENARIO_TWOPHASE = "twophase"    # 対照1:二段式全局VRP(**逐次**)
 SCENARIO_LAWNMOWER = "lawnmower"  # 対照2:従来の全覆盖 lawnmower
 SCENARIO_ADAPTIVE = "adaptive"    # 対照3:同質自適応 AUV x N(D26,默认 N=1)
-ALL_SCENARIOS = (SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER,
-                 SCENARIO_ADAPTIVE)
+# ⚠ R1:ALL_SCENARIOS 保持 3 元 —— 它是**三方法表**的载荷符号
+#   (09_compare_methods.py / report.py / test_report.py 都用它驱动那张表)。
+#   第 4 类方法走 ALL_ARMS,不动这个名字。
+ALL_SCENARIOS = (SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)
+ALL_ARMS = ALL_SCENARIOS + (SCENARIO_ADAPTIVE,)
 
 SCENARIO_NAMES = {
     SCENARIO_VRP: "局部VRP(提案)",
@@ -1982,6 +2016,17 @@ SCENARIO_NAMES_EN = {
     SCENARIO_LAWNMOWER: "Lawnmower",
     SCENARIO_ADAPTIVE: "Homogeneous adaptive",
 }
+```
+
+**`MetricSpec.applies_to` 的默认值(约第 180 行)改为 `ALL_ARMS`**:
+
+```python
+    # 这个指标在哪些方法的表里出现(D19 / D27)。默认**四方**通用。
+    # ⚠ 默认是 ALL_ARMS 而非 ALL_SCENARIOS:后者是三方法表的载荷符号,
+    #   保持 3 元不动(R1)。收窄 applies_to 是**结构性地**防止口径滥用,
+    #   不是排版偏好 —— 例如 `time_efficiency*` 的分子本身就是一次全局 VRP
+    #   的解,放进三方法表会让「全局VRP方法」按构造得 1.0,是循环论证。
+    applies_to: Tuple[str, ...] = ALL_ARMS
 ```
 
 均衡族(`jain_fairness`、`jain_fairness_time`、`load_imbalance_distance_frac`、
@@ -2016,7 +2061,7 @@ Expected: 全绿,含 5 个新测试。**贴出实际输出。**
 D:/nixingxing/Anaconda/envs/auv_py310/python.exe -m pytest -q 2>&1 | tail -5
 ```
 
-Expected: `386 passed, 1 skipped`(337 + 26 + 18 + 5)。若 `test_compare_methods.py` / `test_report.py`
+Expected: `387 passed, 1 skipped`(337 + 26 + 18 + 6)。若 `test_compare_methods.py` / `test_report.py`
 因列数变化而红,说明扩展泄漏到了三方法表 —— **回到 Step 3 修 `applies_to`,
 不要改那些测试的期望值。**
 
@@ -2058,6 +2103,9 @@ test_three_method_table_is_unchanged_by_the_extension 守住扩展不泄漏到
 把方法列表由 3 改 5。新增参数:
 
 ```python
+ap.add_argument("--max-time", type=float, default=40000.0,
+                help="仿真时限。09 用的 8000 对合成场景不够:S2 是 10 ha,"
+                     "lawnmower 粗估 12000 s 以上")
 ap.add_argument("--synth", action="store_true",
                 help="从 data/scenarios/synth/ 读合成场景(而非真实场景 registry)")
 ap.add_argument("--seed", type=int, default=0)
