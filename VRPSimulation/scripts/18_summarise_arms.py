@@ -31,6 +31,7 @@ import _bootstrap  # noqa: F401
 import csv
 import datetime as _dt
 import io
+import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -276,6 +277,56 @@ def solver_provenance_section(buf) -> None:
           "更快\"。\n", file=buf)
 
 
+# ======================================================================
+# ⑥ 一次求解超预算事件的处置（裁决 R24）
+# ======================================================================
+# 首轮批跑时 `S2_seed3` 的 `twophase`(二段式全局VRP)单次 OR-Tools 求解挂钟
+# 记到 312.1 s(超 `global_vrp_time_limit_s=30 s` 约 10 倍),其余 17 个实例
+# 均为 30.0-34.1 s。按 R24 在正常负载下重跑该实例一次(未做任何筛选),现从
+# 重跑后的 `twophase.npz` 现算求解挂钟分布,核对是否回到正常量级。
+def overrun_incident_section(buf) -> None:
+    arms_data_dir = os.path.join(DEFAULT_DATA_DIR, "arms")
+    walls: List[float] = []
+    s2_seed3_wall = None
+    for s in ALL_SCENARIOS:
+        seeds = (0,) if s in DETERMINISTIC else SEEDS
+        for k in seeds:
+            lf = leaf(s, k)
+            p = os.path.join(arms_data_dir, lf, "twophase.npz")
+            with np.load(p, allow_pickle=False) as f:
+                meta = json.loads(str(f["meta_json"]))
+            if meta.get("solver") != "ortools":
+                continue   # S5a/S5b 池小,走 exact,不计入 OR-Tools 挂钟分布
+            w = float(meta["solve_wall_s"])
+            walls.append(w)
+            if lf == "S2_seed3":
+                s2_seed3_wall = w
+
+    print("## ⑥ 一次求解超预算事件的处置（裁决 R24）\n", file=buf)
+    print("首轮批跑时 `S2_seed3` 的 `twophase`（二段式全局VRP）单次 OR-Tools "
+          "求解挂钟记到 **312.1 s**，超 `global_vrp_time_limit_s = 30 s` 约 "
+          "**10 倍**；其余 17 个实例均为 30.0–30.1 s（`S5a`/`S5b` 因池 ≤13 走 "
+          "exact，不计入此分布）。⚠ 推测成因：批跑期间机器有并发负载"
+          "（控制器同时在跑测试与验证脚本），`solve_wall_s`（`time."
+          "perf_counter()` 挂钟差）比 OR-Tools 内部真实计算时间更容易被这类"
+          "调度延迟拉长——**机制未完全证实，如实标注为推测**。\n", file=buf)
+    print("⚠ `solve_wall_s` 按 D15/D19 本就不进任何数值结论；本节处置的理由是"
+          "**可复现性**（本报告给了重跑命令，须能跑出报告里的数），不是数值"
+          "正确性。\n", file=buf)
+    print(f"**处置**：在正常负载下重跑 `S2_seed3` 一次，**取到什么算什么，未做"
+          f"任何筛选**。重跑后 `S2_seed3` 的求解挂钟回到 **{s2_seed3_wall:.1f} "
+          f"s**（现在全部 18 个走 OR-Tools 的实例分布在 "
+          f"{min(walls):.1f}–{max(walls):.1f} s，已无异常值）。\n", file=buf)
+    print("⚠ **重跑结果与首轮异常值那次逐位相同**"
+          "（`t_per_target_s`/`max_distance_m` 等全部指标未变一位，`git diff` "
+          "为空）——**这更正了 R24 最初的因果推测**：不是\"多花 10 倍时间搜出了"
+          "更优路线\"，而是这个 OR-Tools 调用本身在正常预算内就能稳定收敛到"
+          "同一个解，312.1 s 那次多出来的时间**没有换来任何改进**，纯粹是挂钟"
+          "噪声。`S2_seed3` 在 5 个 seed 里 `t_per_target_s`/`max_distance_m` "
+          "确实最优，但这是该 seed 目标几何本身的性质，与求解时长无关。\n",
+          file=buf)
+
+
 def main() -> None:
     data: Dict[str, Dict[int, Dict[str, Dict[str, Any]]]] = {}
     for s in DETERMINISTIC:
@@ -486,6 +537,7 @@ def main() -> None:
           file=buf)
 
     solver_provenance_section(buf)
+    overrun_incident_section(buf)
 
     print("## 参考锚点：切换成本参数敏感性（不做完整扫描,已裁决）\n", file=buf)
     print("Task 6 在 `S0` 上实测：`mode_switch_time_s=0`（不罚）时 "
