@@ -153,3 +153,58 @@ def test_result_round_trip(tmp_path, mw):
     save_adaptive_result(res, p)
     back = load_adaptive_result(p)
     assert np.array_equal(back["visit_time_s"], res.visit_time_s)
+
+
+def test_zero_dwell_still_marks_targets_visited(mw):
+    """dwell_time_s=0 必须仍能完成観測(R16)。
+
+    修复前:到达那一拍设 dwell_s=0,而 `if veh.dwell_s > 0.0` 恒假 =>
+    标记完成的代码路径永远进不去,22 个目标一个都标记不了,覆盖率 0%。
+    这与 R14 的 timer_s 是同一种 off-by-one 模式。
+    """
+    base = MissionConfig(dt_s=0.5, dwell_time_s=0.0, max_mission_time_s=20000.0)
+    res = run_adaptive(AdaptiveConfig(base=base, mode_switch_time_s=100.0), mw)
+    assert res.coverage == 1.0, f"dwell=0 时漏点 {res.missed_wp_ids}"
+    assert not res.meta.get("timed_out", False)
+
+
+# ---------------- Task 7:N 台 ----------------
+def test_three_vehicles_partition_targets_without_gap_or_overlap(mw):
+    cfg = AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=3)
+    res = run_adaptive(cfg, mw)
+    assert res.coverage == 1.0, f"漏点 {res.missed_wp_ids}"
+    assert set(np.unique(res.visit_by)) <= {0, 1, 2}
+    # 归属由 North 段唯一决定
+    segs = north_segments(mw.world.x_max_m, 3)
+    for j, (n, _e) in enumerate(mw.dataset.targets_ned):
+        who = int(res.visit_by[j])
+        lo, hi = segs[who]
+        assert lo <= n < hi or (who == 2 and n == hi)
+
+
+def test_three_vehicles_finish_sooner_than_one(mw):
+    """North 分段 => 探査时间 /3,总时长必须显著短于单机。"""
+    base = MissionConfig(**FAST)
+    one = run_adaptive(AdaptiveConfig(base=base, n_vehicles=1), mw)
+    three = run_adaptive(AdaptiveConfig(base=base, n_vehicles=3), mw)
+    assert three.t_finish_s < one.t_finish_s
+    assert three.coverage == one.coverage == 1.0
+
+
+def test_no_coordination_between_vehicles(mw):
+    """无协调:每台只観測自己段内的目标,一个都不越界。"""
+    cfg = AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=3)
+    res = run_adaptive(cfg, mw)
+    segs = north_segments(mw.world.x_max_m, 3)
+    for j in range(res.n_targets):
+        who = int(res.visit_by[j])
+        n = float(mw.dataset.targets_ned[j, 0])
+        lo, hi = segs[who]
+        assert lo - 1e-9 <= n <= hi + 1e-9
+
+
+def test_per_vehicle_distance_is_recorded_for_all_three(mw):
+    cfg = AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=3)
+    res = run_adaptive(cfg, mw)
+    assert res.per_vehicle_distance_m.shape == (3,)
+    assert np.all(res.per_vehicle_distance_m > 0.0)

@@ -11,9 +11,13 @@
 绕路期间(非 MODE_SURVEY)**不调用** `leader.step()` —— 那就是"探査暂停",
 Leader 内部状态天然冻结,返回离开点后无缝接续测线,不需要保存/恢复。
 
-本任务(Task 6)只跑 `n_vehicles=1`;`north_segments`/`_owns` 已按 N 台的口径
-写好,但"每台一条独立测线"的分段路径构造是 Task 7 的范围,这里 N=1 时
-`seg == (0, north_extent)` 恰好退化为全场单条测线,与其它三个场景的
+Task 7 起支持 `n_vehicles > 1`:场地 North 均分 n 段,每台车只在**自己的段内**
+布测线(`_segment_track`,对 `leader_track` 的临时 `WorldConfig` 包装),
+起点即为该段的 North 下界 —— 不是全场测线的一截。`north_segments`/`_owns`
+提供静态归属谓词,与测线几何**正交**:车辆 i 出发时它的后方窗口会伸进车辆
+i-1 的地盘,但那些目标按坐标不归它,在 `_observable` 里被过滤掉,不需要改
+`windows.py`,也不会重复计数。N=1 时 `seg == (0, north_extent)`,
+`_segment_track` 退化为整场测线,与其它三个场景的
 `leader_track(mw.world, ...)` 用法逐位相同。
 """
 from __future__ import annotations
@@ -24,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from msim.contracts.config import WorldConfig
 from msim.contracts.types import FLOAT
 from msim.geometry.window import window_contains_world
 
@@ -47,6 +52,22 @@ def north_segments(north_extent_m: float, n_vehicles: int) -> List[Tuple[float, 
     return [(i * h, (i + 1) * h) for i in range(int(n_vehicles))]
 
 
+def _segment_track(world: Any, seg: Tuple[float, float],
+                   lane_spacing_m: float) -> List[np.ndarray]:
+    """一台车**自己 North 段内**的独立测线,起点为该段的 North 下界。
+
+    `leader_track`(=`lawnmower_waypoints`)写死从 North=0 起对整个
+    `world.x_max_m` 布线,没有"从某个 North 偏移起布线"的参数。这里改用一个
+    North 跨度等于本段高度(`seg` 的 hi-lo)、East 跨度不变的临时
+    `WorldConfig` 生成"段内从 0 起"的测线,再整体平移 `seg[0]` —— 等价于
+    "在段内独立布线,再搬到场地里的实际位置",不改 `windows.py` 任何行为。
+    """
+    lo, hi = seg
+    seg_world = WorldConfig(x_max_m=hi - lo, y_max_m=world.y_max_m, res_m=world.res_m)
+    offset = np.array([lo, 0.0], dtype=FLOAT)
+    return [p + offset for p in leader_track(seg_world, lane_spacing_m)]
+
+
 def _owns(seg: Tuple[float, float], north_m: float, is_last: bool) -> bool:
     """静态归属谓词:seg_lo <= N < seg_hi;最后一段含北界。
 
@@ -55,6 +76,25 @@ def _owns(seg: Tuple[float, float], north_m: float, is_last: bool) -> bool:
     """
     lo, hi = seg
     return (lo <= north_m < hi) or (is_last and north_m == hi)
+
+
+def _complete_observation(veh: "_Vehicle", i: int, t: float,
+                          visit_time: np.ndarray, visit_by: np.ndarray,
+                          visited: List[bool]) -> None:
+    """标记 `veh` 当前正在観測的目标(`veh.target_idx`)为完成(R16 抽出的公共路径)。
+
+    ⚠ R16:此前"完成観测"只写在 dwell 计时**归零**那一支(`if veh.dwell_s > 0.0`
+      分支内部)。`dwell_time_s == 0` 时到达那一拍直接把 `veh.dwell_s` 设成
+      0.0,`if veh.dwell_s > 0.0` 恒假 => 这条分支永远进不去,标记完成的代码
+      路径无法触达,22 个目标一个都标不了、覆盖率卡在 0%。与 R14 的
+      `timer_s` 是同一种 off-by-one。调用方须在"到达且 dwell_s<=0"当拍
+      **直接**调用本函数,不能只指望 dwell 分支的递减来触发。
+    """
+    j = veh.target_idx
+    visit_time[j] = t
+    visit_by[j] = i
+    visited[j] = True
+    veh.target_idx = -1
 
 
 def _step_towards(pos: np.ndarray, goal: np.ndarray, v: float, dt: float
@@ -179,7 +219,6 @@ def run_adaptive(cfg: Optional[AdaptiveConfig] = None,
     window_cfg = mothra_window_config(look_back_m=cfg.window_look_back_m,
                                       width_m=cfg.window_width_m)
     segs = north_segments(mw.world.x_max_m, n_v)
-    path = leader_track(mw.world, cfg.window_width_m)
 
     visit_time = np.full(n_t, np.nan, dtype=FLOAT)
     visit_by = np.full(n_t, -1, dtype=np.int32)
@@ -187,6 +226,7 @@ def run_adaptive(cfg: Optional[AdaptiveConfig] = None,
 
     vehicles: List[_Vehicle] = []
     for i, seg in enumerate(segs):
+        path = _segment_track(mw.world, seg, cfg.window_width_m)
         leader = Leader(cfg.base, path=path)
         veh = _Vehicle(leader=leader, seg=seg, is_last=(i == n_v - 1))
         veh.pos = leader.position.copy()
@@ -281,10 +321,7 @@ def run_adaptive(cfg: Optional[AdaptiveConfig] = None,
                 if veh.dwell_s > 0.0:
                     veh.dwell_s -= dt
                     if veh.dwell_s <= 0.0:
-                        visit_time[veh.target_idx] = t
-                        visit_by[veh.target_idx] = i
-                        visited[veh.target_idx] = True
-                        veh.target_idx = -1
+                        _complete_observation(veh, i, t, visit_time, visit_by, visited)
                     continue
                 if veh.target_idx < 0:
                     pool = _observable(veh, i)
@@ -301,6 +338,11 @@ def run_adaptive(cfg: Optional[AdaptiveConfig] = None,
                 veh.distance_m += moved
                 if arrived:
                     veh.dwell_s = cfg.dwell_time_s
+                    # R16:dwell_time_s<=0 时没有计时可消耗,上面的 dwell 分支
+                    # (`if veh.dwell_s > 0.0`)恒假、永远进不去 —— 当拍直接
+                    # 完成観測,不能指望下一拍的递减来触发。
+                    if veh.dwell_s <= 0.0:
+                        _complete_observation(veh, i, t, visit_time, visit_by, visited)
 
             elif veh.mode == MODE_RETURN:
                 # 规范 8:回到当初的离开点才恢复测线
