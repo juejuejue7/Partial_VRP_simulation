@@ -54,8 +54,8 @@ from typing import Dict, Optional, Tuple
 __all__ = [
     "MOTHRA_CLUSTERS", "MOTHRA_CLUSTER_SIZES", "MOTHRA_CLUSTER_EPS_M",
     "MOTHRA_INTRA_SIGMA_M", "MOTHRA_OBS_INTRA_RMS_M", "MOTHRA_MIN_SEPARATION_M",
-    "CLUSTER_CENTER_MARGIN_SIGMA", "SynthScenarioSpec", "SYNTH_SCENARIOS",
-    "spec_by_id",
+    "MOTHRA_MIN_CLUSTER_CENTER_SEP_M", "CLUSTER_CENTER_MARGIN_SIGMA",
+    "SynthScenarioSpec", "SYNTH_SCENARIOS", "spec_by_id",
 ]
 
 # --- 实测标定常数(逐位照抄,不许重算)---------------------------------------

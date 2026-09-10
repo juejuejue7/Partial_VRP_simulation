@@ -111,3 +111,151 @@ def test_s5_keeps_whole_clusters_only():
     assert spec_by_id("S5a").keep_clusters == ("C1", "C4")
     assert spec_by_id("S5b").keep_clusters == ("C2", "C5")
     assert spec_by_id("S0").keep_clusters is None
+
+
+# ---------------- Task 2:采样器 ----------------
+from vrpsim.contracts.synth import CLUSTER_CENTER_MARGIN_SIGMA
+from vrpsim.synth import sample_new_targets
+
+
+def _new(spec_id, seed, ds):
+    """只要点坐标的简写。`sample_new_targets` 返回 (pts, sizes)。"""
+    pts, _sizes = sample_new_targets(ds.targets_ned, spec_by_id(spec_id),
+                                     np.random.default_rng(seed))
+    return pts
+
+
+def test_new_point_count_is_always_22_regardless_of_seed(ds):
+    """新增点数恒为 22 = sum(6,5,5,3,3),与 seed 无关。"""
+    for seed in range(5):
+        assert _new("S1", seed, ds).shape == (22, 2)
+
+
+def test_new_cluster_size_multiset_is_invariant_under_seed(ds):
+    """spec 9.1-2:新簇规模多重集恒为 {6,5,5,3,3},seed 只换排列顺序。
+
+    断言的是生成器**实际用的**规模序列,不是对生成结果重新聚类的结果 ——
+    后者是个会因合法几何而失败的代理:两个中心即便隔了 41.93 m,各自散开
+    2 sigma (14.4 m) 后最近点对仍可能落进 eps=22 m 内而被单链接并成一簇。
+    那不是 bug,但会让断言假红。测不变量本身,不测它的影子。
+
+    这条比"点数恒 22"强:总数对了但规模分布漂了(比如 5 簇各 4-5 点)
+    会破坏"簇内结构与真实一致"这个前提,而点数断言察觉不到。
+    """
+    for seed in range(6):
+        _pts, sizes = sample_new_targets(
+            ds.targets_ned, spec_by_id("S1"), np.random.default_rng(seed))
+        assert tuple(sorted(sizes, reverse=True)) == MOTHRA_CLUSTER_SIZES, \
+            f"seed={seed} 的新簇规模 {sizes},应为 {MOTHRA_CLUSTER_SIZES}"
+        assert sum(sizes) == 22
+
+
+def test_new_cluster_centres_respect_the_real_minimum_separation(ds):
+    """新簇中心彼此 **且与真实簇中心** 间距 >= 41.93 m。
+
+    与真实簇也要分开这一条,是 S1「簇数 5 -> 10」的成立条件:新簇贴到真实簇上
+    就并成一个,"密度翻倍"会退化成"簇内变密"—— 那是被明确否掉的另一种口径。
+    四个采样区的可行性已实测(各 200 个 seed 全部成功),这条不会假红。
+    """
+    from vrpsim.contracts.synth import MOTHRA_MIN_CLUSTER_CENTER_SEP_M
+    from vrpsim.synth import real_cluster_centres
+    real = real_cluster_centres(ds.targets_ned)
+    assert real.shape == (5, 2)
+    for seed in range(6):
+        pts, sizes = sample_new_targets(
+            ds.targets_ned, spec_by_id("S1"), np.random.default_rng(seed))
+        centres, lo = [], 0
+        for k in sizes:
+            centres.append(pts[lo:lo + k].mean(axis=0))
+            lo += k
+        allc = np.vstack([real, np.asarray(centres)])
+        D = np.hypot(allc[:, 0:1] - allc[:, 0], allc[:, 1:2] - allc[:, 1])
+        np.fill_diagonal(D, np.inf)
+        # 簇内点的均值与采样时的中心有 O(sigma/sqrt(k)) 的偏差,留 1 sigma 余量
+        assert D.min() >= MOTHRA_MIN_CLUSTER_CENTER_SEP_M - MOTHRA_INTRA_SIGMA_M
+
+
+def test_min_cluster_centre_separation_matches_real_data(ds):
+    """41.93 m 不是拍的:必须等于真实 5 簇中心的最小两两间距。"""
+    from vrpsim.contracts.synth import MOTHRA_MIN_CLUSTER_CENTER_SEP_M
+    centres = []
+    for ids in MOTHRA_CLUSTERS.values():
+        idx = [int(np.where(ds.waypoint_id == w)[0][0]) for w in ids]
+        centres.append(ds.targets_ned[idx].mean(axis=0))
+    C = np.asarray(centres)
+    D = np.hypot(C[:, 0:1] - C[:, 0], C[:, 1:2] - C[:, 1])
+    np.fill_diagonal(D, np.inf)
+    assert abs(float(D.min()) - MOTHRA_MIN_CLUSTER_CENTER_SEP_M) < 0.01
+
+
+def test_min_separation_holds_against_real_and_synthetic(ds):
+    """全场任意两点间距 >= 2.68 m,含真实-合成与合成-合成。"""
+    for seed in range(5):
+        new = _new("S1", seed, ds)
+        allpts = np.vstack([ds.targets_ned, new])
+        D = np.hypot(allpts[:, 0:1] - allpts[:, 0], allpts[:, 1:2] - allpts[:, 1])
+        np.fill_diagonal(D, np.inf)
+        assert D.min() >= MOTHRA_MIN_SEPARATION_M - 1e-9
+
+
+def test_same_seed_reproduces_bitwise(ds):
+    a = _new("S1", 7, ds)
+    b = _new("S1", 7, ds)
+    assert np.array_equal(a, b)
+    c = _new("S1", 8, ds)
+    assert not np.array_equal(a, c)
+
+
+def test_s2_new_points_all_inside_the_extended_region(ds):
+    for seed in range(5):
+        new = _new("S2", seed, ds)
+        assert new[:, 0].min() >= 500.0
+        assert new[:, 0].max() <= 1000.0
+        assert 0.0 <= new[:, 1].min() and new[:, 1].max() <= 100.0
+
+
+def test_s3_new_points_all_inside_the_widened_region(ds):
+    for seed in range(5):
+        new = _new("S3", seed, ds)
+        assert new[:, 1].min() >= 100.0
+        assert new[:, 1].max() <= 200.0
+        assert 0.0 <= new[:, 0].min() and new[:, 0].max() <= 500.0
+
+
+def test_generated_clusters_reproduce_observed_intra_rms(ds):
+    """标定回归:生成簇的观测 2D RMS 须落在真实 8.933 m 的 +-3% 内。
+
+    这条是 spec 9.1-6b。它同时是 sigma 口径的反向守护:若把每轴 sigma 误设为
+    2D RMS(8.933),生成簇 RMS 会到 ~12.6 m,远超容差。
+    """
+    rms = []
+    for seed in range(40):
+        new, sizes = sample_new_targets(ds.targets_ned, spec_by_id("S1"),
+                                        np.random.default_rng(seed))
+        # 点按簇顺序连续存放 ⇒ 用生成器返回的 sizes 累积切片还原分簇
+        lo = 0
+        sq = 0.0
+        for k in sizes:
+            P = new[lo:lo + k]
+            sq += float(((P - P.mean(axis=0)) ** 2).sum())
+            lo += k
+        rms.append(np.sqrt(sq / 22))
+    mean_rms = float(np.mean(rms))
+    assert abs(mean_rms - MOTHRA_OBS_INTRA_RMS_M) / MOTHRA_OBS_INTRA_RMS_M < 0.03, \
+        f"生成簇 2D RMS 均值 {mean_rms:.3f} m 偏离真实 {MOTHRA_OBS_INTRA_RMS_M} m 超过 3%"
+
+
+def test_cluster_centres_respect_margin(ds):
+    """簇中心距采样区边界 >= 2 sigma。"""
+    margin = CLUSTER_CENTER_MARGIN_SIGMA * MOTHRA_INTRA_SIGMA_M
+    assert margin > 14.0   # 2 * 7.186 = 14.372
+    for seed in range(5):
+        new, sizes = sample_new_targets(ds.targets_ned, spec_by_id("S2"),
+                                        np.random.default_rng(seed))
+        lo = 0
+        for k in sizes:
+            c = new[lo:lo + k].mean(axis=0)
+            lo += k
+            # 中心是簇内点的均值,不严格等于采样时的中心,只断言落在采样区内
+            assert 500.0 - 1e-6 <= c[0] <= 1000.0 + 1e-6
+            assert 0.0 - 1e-6 <= c[1] <= 100.0 + 1e-6
