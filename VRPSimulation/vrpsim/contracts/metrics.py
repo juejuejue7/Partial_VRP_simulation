@@ -82,6 +82,23 @@
 算进去会凭空抬高「空转率」,而且余量长度与被比较的参数无关。
 D18 起分界从 `t_complete_s` 改为 `t_finish_s`,漏点组才不会退回整条时间线
 被 settle 尾巴污染;全覆盖时两者恒等,既有各组的数一个不变。
+
+⚠ 四方法扩展(D27):`ALL_SCENARIOS` 与 `ALL_ARMS` 是两个不同的载荷符号
+================================================================================
+第 4 类对照 `SCENARIO_ADAPTIVE`(同質自適応 AUV x N,默认 N=1)加入后,
+**三方法表的列集合不能变**——已发布的 ①②③ 数值行为必须逐位保持。
+所以新增了 `ALL_ARMS = ALL_SCENARIOS + (SCENARIO_ADAPTIVE,)`(4 元),
+`ALL_SCENARIOS` 本身**保持 3 元不动**;`MetricSpec.applies_to` 的默认值
+从 `ALL_SCENARIOS` 改为 `ALL_ARMS`(默认四方通用),三方法表继续用
+`metrics_for(*ALL_SCENARIOS)` / `metrics_visible_for(ALL_SCENARIOS)` 取数,
+行为不受影响。
+
+**均衡族不进单机的表**:`jain_fairness*` 与 `load_imbalance_*` 的
+`applies_to` 排除了 `adaptive`。N=1 时"机间均衡"无定义;N=3 时它在技术上
+可算(三台确有各自航程),但与另外三个场景"均衡是被优化的目标"语义不同 ——
+同質自適応 的均衡纯由 North 均分几何决定,没有任何优化。统一排除,
+避免读者把它误读成"第 4 类方法的均衡算法更好"。挡法与 `time_efficiency*`
+被挡在三方法表外完全相同,不新造机制。
 """
 from __future__ import annotations
 
@@ -113,12 +130,18 @@ FAMILY_NAMES = {
 SCENARIO_VRP = "vrp"              # 本文提案:局部VRP(探査と観測が**並行**)
 SCENARIO_TWOPHASE = "twophase"    # 対照1:二段式全局VRP(**逐次**)
 SCENARIO_LAWNMOWER = "lawnmower"  # 対照2:従来の全覆盖 lawnmower
+SCENARIO_ADAPTIVE = "adaptive"    # 対照3:同質自適応 AUV x N(D26,默认 N=1)
+# ⚠ R1:ALL_SCENARIOS 保持 3 元 —— 它是**三方法表**的载荷符号
+#   (09_compare_methods.py / report.py / test_report.py 都用它驱动那张表)。
+#   第 4 类方法走 ALL_ARMS,不动这个名字。
 ALL_SCENARIOS = (SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)
+ALL_ARMS = ALL_SCENARIOS + (SCENARIO_ADAPTIVE,)
 
 SCENARIO_NAMES = {
     SCENARIO_VRP: "局部VRP(提案)",
     SCENARIO_TWOPHASE: "二段式全局VRP",
     SCENARIO_LAWNMOWER: "lawnmower",
+    SCENARIO_ADAPTIVE: "同質自適応",
 }
 
 # 学会発表用の図は**中日文字を一切載せない**(D20 の口径)。方法名も
@@ -128,6 +151,7 @@ SCENARIO_NAMES_EN = {
     SCENARIO_VRP: "Local VRP (proposed)",
     SCENARIO_TWOPHASE: "Two-phase global VRP",
     SCENARIO_LAWNMOWER: "Lawnmower",
+    SCENARIO_ADAPTIVE: "Homogeneous adaptive",
 }
 
 # --- 方向 -----------------------------------------------------------------
@@ -173,11 +197,12 @@ class MetricSpec:
                               # sweep   = 需要额外输入,由 08_sweep.py 算
     fmt: str = "{:.2f}"       # 表格里的格式
     vector: bool = False      # 值是"每台一个"的列表(CSV 里展开成多列)
-    # 这个指标在哪些方法的表里出现(D19)。默认三方法通用。
-    # ⚠ 收窄它是**结构性地**防止口径滥用,不是排版偏好 —— 例如
-    #   `time_efficiency*` 的分子本身就是一次全局 VRP 的解,放进三方法表
-    #   会让「全局VRP方法」按构造得 1.0,是循环论证。见文件头。
-    applies_to: Tuple[str, ...] = ALL_SCENARIOS
+    # 这个指标在哪些方法的表里出现(D19 / D27)。默认**四方**通用。
+    # ⚠ 默认是 ALL_ARMS 而非 ALL_SCENARIOS:后者是三方法表的载荷符号,
+    #   保持 3 元不动(R1)。收窄 applies_to 是**结构性地**防止口径滥用,
+    #   不是排版偏好 —— 例如 `time_efficiency*` 的分子本身就是一次全局 VRP
+    #   的解,放进三方法表会让「全局VRP方法」按构造得 1.0,是循环论证。
+    applies_to: Tuple[str, ...] = ALL_ARMS
 
     @property
     def unit_en(self) -> str:
@@ -472,7 +497,8 @@ METRICS: Tuple[MetricSpec, ...] = (
                    "min-max VRP 的直接效果就体现在这里。"
                    "⚠ **n 小时很钝**:两台差 13% 也能给出 0.995 —— "
                    "要看出差别请读 load_imbalance_* 那两列。",
-        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}"),
+        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}",
+        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
     MetricSpec(
         key="jain_fairness_time",
         label_zh="時間均衡度",
@@ -483,7 +509,8 @@ METRICS: Tuple[MetricSpec, ...] = (
         definition="与上一行**同一个公式、不同的量**。分母用的是各机真正在干活"
                    "(移動 + 停留)的时长,不是任务总时长 —— 用总时长的话所有机都一样,"
                    "量不出任何东西。**决定完成时刻的是这一列,不是距离那一列。**",
-        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}"),
+        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}",
+        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
     MetricSpec(
         key="load_imbalance_distance_frac",
         label_zh="距離不均衡",
@@ -497,7 +524,8 @@ METRICS: Tuple[MetricSpec, ...] = (
                    "= 逐拍位移的欧氏长度之和(`follower_distance_m[-1, i]`),"
                    "含投影点腿与重规划改道,**不含 Leader**(它走的是测线,不参与均衡)。"
                    "max_i d_i <= 0(全队没动过)时按 0.0 处理。",
-        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}"),
+        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}",
+        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
     MetricSpec(
         key="load_imbalance_time_frac",
         label_zh="時間不均衡",
@@ -516,7 +544,8 @@ METRICS: Tuple[MetricSpec, ...] = (
                    "距離 4.42% / 時間 2.29%,原因是逐次重规划持续把活摊开)。"
                    "跨场景看这条更清楚:提案在 7 个场景里時間不均衡 0.15%~2.94%,"
                    "而二段式 0.20%~13.09% —— 见 logs/Comparasion_0825.md。",
-        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}"),
+        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}",
+        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
 
     # ================= ④ 通信コスト =======================================
     MetricSpec(

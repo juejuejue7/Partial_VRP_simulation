@@ -485,3 +485,58 @@ def test_terminal_metrics_do_not_discriminate_across_planning_period(mw):
     b = run_mission(MissionConfig(plan_period_s=90.0, **FAST), mw).summary()
     for k in ("coverage", "visited", "n_targets"):
         assert a[k] == b[k], f"{k} 居然区分开了,那本条注释需要更新"
+
+
+# ---------------- D27:四方法扩展 ----------------
+def test_adaptive_scenario_is_registered():
+    from vrpsim.contracts.metrics import (ALL_ARMS, ALL_SCENARIOS,
+                                          SCENARIO_ADAPTIVE, SCENARIO_NAMES,
+                                          SCENARIO_NAMES_EN)
+    assert SCENARIO_ADAPTIVE == "adaptive"
+    assert len(ALL_ARMS) == 4 and SCENARIO_ADAPTIVE in ALL_ARMS
+    assert SCENARIO_ADAPTIVE in SCENARIO_NAMES
+    assert SCENARIO_ADAPTIVE in SCENARIO_NAMES_EN
+    # R1:三方法表的载荷符号必须原样 3 元,否则 09/report 的表会静默变形
+    assert ALL_SCENARIOS == ("vrp", "twophase", "lawnmower")
+
+
+def test_all_scenarios_stays_three_and_keeps_balance_family():
+    """R1 的核心守护:三方法表的列集合不因扩展而改变。"""
+    from vrpsim.contracts.metrics import ALL_SCENARIOS, metrics_for
+    keys = {m.key for m in metrics_for(*ALL_SCENARIOS)}
+    for k in ("jain_fairness", "jain_fairness_time",
+              "load_imbalance_distance_frac", "load_imbalance_time_frac"):
+        assert k in keys, f"{k} 被挤出了三方法表 —— ALL_SCENARIOS 被扩容了"
+
+
+def test_balance_family_structurally_excluded_from_adaptive():
+    """均衡族对 N=1 无意义 => applies_to 必须排除 adaptive(同 time_efficiency 的挡法)。"""
+    from vrpsim.contracts.metrics import METRIC_BY_KEY, SCENARIO_ADAPTIVE
+    for key in ("jain_fairness", "jain_fairness_time",
+                "load_imbalance_distance_frac", "load_imbalance_time_frac"):
+        assert SCENARIO_ADAPTIVE not in METRIC_BY_KEY[key].applies_to, \
+            f"{key} 不应出现在单机的表里"
+
+
+def test_core_metrics_still_apply_to_adaptive():
+    from vrpsim.contracts.metrics import METRIC_BY_KEY, SCENARIO_ADAPTIVE
+    for key in ("t_per_target_s", "t_complete_s", "fleet_distance_m"):
+        assert SCENARIO_ADAPTIVE in METRIC_BY_KEY[key].applies_to
+
+
+def test_metrics_for_four_methods_excludes_balance_and_time_efficiency():
+    from vrpsim.contracts.metrics import ALL_ARMS, metrics_for
+    keys = {m.key for m in metrics_for(*ALL_ARMS)}
+    assert "t_per_target_s" in keys
+    assert "time_efficiency" not in keys
+    assert "load_imbalance_time_frac" not in keys
+
+
+def test_three_method_table_is_unchanged_by_the_extension():
+    """扩到四方法不得改变原三方法表的列集合(不破坏已发布结果)。"""
+    from vrpsim.contracts.metrics import (SCENARIO_LAWNMOWER, SCENARIO_TWOPHASE,
+                                          SCENARIO_VRP, metrics_for)
+    keys = {m.key for m in metrics_for(SCENARIO_VRP, SCENARIO_TWOPHASE,
+                                       SCENARIO_LAWNMOWER)}
+    assert "load_imbalance_time_frac" in keys
+    assert "time_efficiency" not in keys
