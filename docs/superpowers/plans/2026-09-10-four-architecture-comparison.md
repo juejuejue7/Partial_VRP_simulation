@@ -289,7 +289,7 @@ def test_s2_s3_sample_only_the_newly_extended_region():
 
 
 def test_s5_keeps_whole_clusters_only():
-    assert spec_by_id("S5a").keep_clusters == ("C1", "C4")
+    assert spec_by_id("S5a").keep_clusters == ("C1", "C2", "C5")
     assert spec_by_id("S5b").keep_clusters == ("C2", "C5")
     assert spec_by_id("S0").keep_clusters is None
 ```
@@ -431,7 +431,8 @@ SYNTH_SCENARIOS: Tuple[SynthScenarioSpec, ...] = (
     SynthScenarioSpec("S2", 1000.0, 100.0, 5, (500.0, 1000.0), (0.0, 100.0)),
     SynthScenarioSpec("S3", 500.0, 200.0, 5, (0.0, 500.0), (100.0, 200.0)),
     SynthScenarioSpec("S5a", 500.0, 100.0, 0, (0.0, 500.0), (0.0, 100.0),
-                      keep_clusters=("C1", "C4")),   # 11 点,North 跨度 335.6 m
+                      keep_clusters=("C1", "C2", "C5")),  # 11 点,3 簇,North 跨度 365.33 m
+                      # = 全集跨度,11 点整簇子集里最大(裁决 R7);C1+C4 只有 335.63 m
     SynthScenarioSpec("S5b", 500.0, 100.0, 0, (0.0, 500.0), (0.0, 100.0),
                       keep_clusters=("C2", "C5")),   # 6 点,North 跨度 268.2 m
 )
@@ -848,11 +849,12 @@ from vrpsim.synth import build_synth_world, select_kept_clusters
 
 
 def test_s5a_keeps_exactly_11_points_from_two_whole_clusters(ds):
-    sub = select_kept_clusters(ds, ("C1", "C4"))
+    sub = select_kept_clusters(ds, ("C1", "C2", "C5"))
     assert sub.n == 11
-    assert set(int(w) for w in sub.waypoint_id) == set(MOTHRA_CLUSTERS["C1"]) | set(MOTHRA_CLUSTERS["C4"])
+    assert set(int(w) for w in sub.waypoint_id) == (
+        set(MOTHRA_CLUSTERS["C1"]) | set(MOTHRA_CLUSTERS["C2"]) | set(MOTHRA_CLUSTERS["C5"]))
     span = float(sub.targets_ned[:, 0].max() - sub.targets_ned[:, 0].min())
-    assert abs(span - 335.63) < 0.1
+    assert abs(span - 365.33) < 0.1     # = 全集跨度,100% 保留
 
 
 def test_s5b_keeps_exactly_6_points(ds):
@@ -865,7 +867,7 @@ def test_s5b_keeps_exactly_6_points(ds):
 def test_s5_choice_maximises_north_span_among_whole_cluster_subsets(ds):
     """S5a/S5b 的组合必须是"点数达标且 North 跨度最大"的那个,不是随手挑的。"""
     import itertools
-    for target_n, chosen in ((11, ("C1", "C4")), (6, ("C2", "C5"))):
+    for target_n, chosen in ((11, ("C1", "C2", "C5")), (6, ("C2", "C5"))):
         best_span, best = -1.0, None
         for r in range(1, 6):
             for combo in itertools.combinations(sorted(MOTHRA_CLUSTERS), r):
@@ -1043,7 +1045,10 @@ def build_synth_world(spec: SynthScenarioSpec, seed: int, *,
         ds = select_kept_clusters(base, spec.keep_clusters)
         new_xy = np.zeros((0, 2), dtype=FLOAT)
     else:
-        new_xy, _sizes = sample_new_targets(base.targets_ned, spec, rng)
+        # ⚠ R6:sample_new_targets 返回**三元组** (pts, sizes, new_centres)。
+        #   第三元是采样时用的簇中心 —— 采样器真正施加约束的量;拿簇内点均值去
+        #   反推会因 σ/√k 的抽样偏差失真(实测 S1 seed=49 偏到 28.37 m)。
+        new_xy, _sizes, _centres = sample_new_targets(base.targets_ned, spec, rng)
         ds = _extend_dataset(base, new_xy, rng)
 
     world = WorldConfig(x_max_m=spec.north_extent_m,
@@ -1122,10 +1127,13 @@ cd D:/nixingxing/python_ws/Master_research
 git add VRPSimulation/vrpsim/synth.py VRPSimulation/tests/test_synth.py
 git commit -m "feat(D25): S5 整簇丢弃 + 合成世界构建落盘
 
-S5a=C1+C4(11 点,North 跨度 335.6 m)、S5b=C2+C5(6 点,268.2 m)。
+S5a=C1+C2+C5(11 点,3 簇,North 跨度 365.33 m = 全集跨度,100% 保留)、
+S5b=C2+C5(6 点,2 簇,268.17 m)。
 选法由 test_s5_choice_maximises_north_span_among_whole_cluster_subsets 守住:
 枚举全部整簇子集,断言所选组合确为'点数达标且 North 跨度最大'者 ——
-否则 C3+C4 也是 11 点但跨度只有 88 m,会把密度降低与空间非均匀混在一起。
+11 点的四个整簇子集实测 C1+C2+C5 365.33 > C1+C4 335.63 > C2+C3+C5 268.17 > C3+C4 88.06,
+取最大者才能避免把'密度降低'与'目标空间非均匀'两个因子混在一起(裁决 R7)。
+附带:簇数由此成为干净的序列 S5b(2) -> S5a(3) -> S0(5) -> S1(10)。
 
 meta 的 lane_spacing_m 写声呐幅宽 100 而非场地 East 跨度(spec 3.7 的
 既有口径分叉),S3(East=200)在运行时口径下确为 2 車道。"
