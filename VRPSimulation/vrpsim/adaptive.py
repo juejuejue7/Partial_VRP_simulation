@@ -23,6 +23,7 @@ i-1 的地盘,但那些目标按坐标不归它,在 `_observable` 里被过滤�
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,6 +37,7 @@ from .agents import Leader
 from .contracts.adaptive import (MODE_ASCEND, MODE_DESCEND, MODE_OBSERVE,
                                  MODE_RETURN, MODE_SURVEY, AdaptiveConfig)
 from .contracts.config import mothra_window_config
+from .contracts.metrics import SCENARIO_ADAPTIVE
 from .windows import leader_track
 from .world import MothraWorld, build_mothra_world
 
@@ -199,6 +201,123 @@ class AdaptiveResult:
         if not np.isfinite(tf):
             return np.ones_like(self.t_s, dtype=bool)
         return self.t_s <= tf + 1e-9
+
+    def duty_frac(self, mode: int) -> float:
+        """按模式统计占 `active_mask` 的比例。写法对齐
+        `twophase.py::TwoPhaseResult.duty_frac` —— 那边按 `STATUS_*`(全队共用
+        的状态机),这边按 `MODE_*`(第 4 类专属的 5 态状态机)。"""
+        m = self.vehicle_mode[self.active_mask]
+        return float((m == int(mode)).mean()) if m.size else 0.0
+
+    @property
+    def busy_time_s(self) -> np.ndarray:
+        """各机稼働時間 (V,)。⑥ 負荷均衡族(`max_busy_time_s`)的输入。
+
+        ⚠ 本场景**没有** IDLE 态 —— `MODE_SURVEY/DESCEND/OBSERVE/ASCEND/RETURN`
+        五者穷举了全部状态,任一时刻都"在干活"(含原地切换计时)。与另外两个场景
+        "非 IDLE 才算稼働"的口径来源不同,但结果同构:全队自始至终都在这 5 个
+        模式之一,故稼働時間 = 有効区間总时长,对每台车逐位相同。
+        """
+        dt = float(self.meta.get("dt_s", self.cfg.dt_s))
+        busy = float(self.active_mask.sum()) * dt
+        return np.full(int(self.cfg.n_vehicles), busy, dtype=FLOAT)
+
+    def summary(self) -> Dict[str, Any]:
+        """键集合照 `TwoPhaseResult.summary()`(D26/R18 裁决),三处差异:
+
+        ① 稼働率四项 + `duty_switch_frac`(第 4 类独有的第四态)按 `MODE_*`
+           重新归类(见下);② 均衡族四键(`jain_fairness*` / `load_imbalance_*`)
+           结构性不产出 —— N=1 无"机间均衡"定义,已由 `applies_to` 排除 `adaptive`
+           (D27/R1),这里不调用 `metrics_util.balance_metrics`;③ `n_comm_messages`
+           恒为 0 —— 无机间通信,**真的是 0 不是"不适用"**(与二段式对 0 的口径注释
+           同义)。⑤ 計画品質族(本场景无 VRP、无 waypoint 序列下发)照 lawnmower
+           的既有惯例**不产出**,`report.py` 遇 `None`/缺键记 "—"。
+        """
+        d = self.per_vehicle_distance_m
+        vt = self.visit_time_s[self.visited_mask]
+        n_vis = int(self.visited_mask.sum())
+
+        # --- ② 稼働率:MODE_OBSERVE 要拆成"移动去下一目标"与"拍照计时中" -----
+        # `vehicle_mode` 只记了模式号,同一个 MODE_OBSERVE 帧到底是在贪心链上
+        # 赶路还是在原地数拍照倒计时,**从记录数组本身分不出来**。但 dwell 消耗
+        # 的帧数是 `cfg.dwell_time_s` / `cfg.dt_s` 与已完成観測数(`visited_mask`)
+        # 的**解析函数** —— 每次観測严格消耗 `ceil(dwell_time_s/dt)` 帧
+        # (`dwell_time_s<=0` 时 0 帧,R16 已钉死这条口径,见 `_complete_observation`
+        # 调用点),不是估计,是由承诺的仿真步进规则算出的确定量,故可以从整段
+        # MODE_OBSERVE 时长里把它减出来,得到"移动"份额。
+        dt = float(self.meta.get("dt_s", self.cfg.dt_s))
+        dwell_frames_per_event = (
+            math.ceil(self.cfg.dwell_time_s / dt - 1e-9)
+            if self.cfg.dwell_time_s > 1e-12 else 0)
+        n_active = int(self.active_mask.sum())
+        denom = n_active * int(self.cfg.n_vehicles)
+        duty_dwell = ((n_vis * dwell_frames_per_event) / denom) if denom else 0.0
+        observe_frac = self.duty_frac(MODE_OBSERVE)
+        transit_from_observe = max(0.0, observe_frac - duty_dwell)
+        duty_transit = (self.duty_frac(MODE_SURVEY) + self.duty_frac(MODE_RETURN)
+                        + transit_from_observe)
+        duty_switch = self.duty_frac(MODE_DESCEND) + self.duty_frac(MODE_ASCEND)
+        # 不变量:5 个 MODE_* 穷举了全部状态,四项之和理论上恒为 1.0(浮点误差内)。
+        # ⚠ 不许把 duty_switch 并进 idle(它不是闲着)或 dwell(它不是在拍)。
+        duty_idle = max(0.0, 1.0 - duty_transit - duty_dwell - duty_switch)
+        assert abs(duty_transit + duty_dwell + duty_switch + duty_idle - 1.0) < 1e-6, \
+            "稼働率四项之和偏离 1.0 —— MODE_* 枚举与 duty_frac 口径不一致"
+
+        fleet = float(d.sum())     # 没有独立 Leader,全部距离都已计入各车
+
+        out: Dict[str, Any] = {
+            "scenario": SCENARIO_ADAPTIVE,
+            "t_complete_s": self.t_complete_s,
+            "t_finish_s": self.t_finish_s,
+            "duration_s": float(self.t_s[-1]) if self.t_s.size else 0.0,
+            "t_last_observation_s": (float(np.nanmax(self.visit_time_s))
+                                     if self.visited_mask.any() else float("nan")),
+            "coverage": self.coverage,
+            "visited": n_vis,
+            "n_targets": self.n_targets,
+            "missed_wp_ids": self.missed_wp_ids,
+            "n_vehicles": int(self.cfg.n_vehicles),
+            # --- 第 4 类专属诊断(不进跨方法表,供本方法自己的报告用) ---------
+            "n_excursions": int(self.n_excursions),
+            "switch_time_total_s": float(self.switch_time_total_s),
+            "mode_switch_time_s": float(self.cfg.mode_switch_time_s),
+            # --- ① 時間効率(跨方法) --------------------------------------
+            "t_observation_mean_s": float(vt.mean()) if vt.size else float("nan"),
+            "t_observation_median_s": float(np.median(vt)) if vt.size else float("nan"),
+            "t_observation_p90_s": (float(np.percentile(vt, 90)) if vt.size
+                                    else float("nan")),
+            "t_per_target_s": (self.t_finish_s / n_vis if n_vis else float("nan")),
+            # --- ② 稼働率 -------------------------------------------------
+            "duty_transit_frac": duty_transit,
+            "duty_dwell_frac": duty_dwell,
+            "duty_switch_frac": duty_switch,
+            "duty_idle_frac": duty_idle,
+            "duty_productive_frac": 1.0 - duty_idle,
+            "leader_hold_frac": 0.0,      # 没有队友要等
+            "max_busy_time_s": (float(self.busy_time_s.max())
+                                if self.busy_time_s.size else 0.0),
+            # --- ③ 移動効率 -----------------------------------------------
+            "per_follower_distance_m": [float(x) for x in d],
+            "per_vehicle_visits": [int(x) for x in self.per_vehicle_visits],
+            "max_distance_m": float(d.max()) if d.size else 0.0,
+            "total_distance_m": fleet,
+            "leader_distance_m": 0.0,     # 没有独立 Leader
+            "fleet_distance_m": fleet,
+            "shadow_error_max_m": 0.0,    # 没有影子模型
+            "timed_out": bool(self.meta.get("timed_out", False)),
+            # --- ④ 通信コスト:**真的是 0,不是"不适用"** --------------------
+            # 无机间通信、无任务交换(契约行为规范第 10 条)。
+            "n_comm_messages": 0,
+            "channel_duty_frac": 0.0,
+            "messages_per_target": 0.0,
+            # --- ⑤ 計画品質:本场景无 VRP、无 waypoint 序列下发,概念上不存在,
+            #   照 lawnmower 的既有惯例不产出这些键(report.py 遇缺键记 "—")。
+        }
+        out["distance_per_target_m"] = (fleet / n_vis if n_vis else float("nan"))
+        # --- ⑥ 負荷均衡:D27/R1 已用 applies_to 结构性排除 `adaptive` ---------
+        #   (N=1 无"机间均衡"定义;N=3 时机间均衡纯由 North 均分几何决定,不是被
+        #   优化的目标,统一不产出,不调用 `metrics_util.balance_metrics`)。
+        return out
 
 
 # ======================================================================
