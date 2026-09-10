@@ -26,17 +26,26 @@
 
 ④ 面板的"梳子"形与齿数核对
 ================================================================================
-`vehicle_mode` 把逐拍状态分成三类,本图按此分段上色(不是按车分色 —— 三类
-才是本图要传达的信息):
+`vehicle_mode` 把逐拍状态分成三类,单车(N=1)按此分段上色:
     MODE_SURVEY              → 探査(沿测线主干),一色实线
     MODE_OBSERVE + MODE_RETURN → 離線観測绕路(每个目标一次),另一色实线
     MODE_DESCEND / MODE_ASCEND → 车原地不动(下潜/上浮切换),画一个小 marker,
                                  **不画成线**(画线会在原地拉出一个退化的点线段,
                                  且会被误读成"移动")
 一段"绕路"前后各夹一次切换 marker,视觉上呈**梳子形**:测线主干 + 每个目标
-一根绕路齿 + 齿根切换标记。绕路齿数(= 探査/绕路交替中"绕路"段的段数)理论上
-应等于该实例的 `n_excursions`(npz 自带,已被"链长>1"的情形自然折算),
-本脚本把两者的一致性作为断言核对(不一致时打印实测计数,不覆盖/不静默)。
+一根绕路齿 + 齿根切换标记。绕路齿数(= 每次绕路开一次下潜,数原始
+`MODE_DESCEND` 游程数)理论上应等于该实例的 `n_excursions`(npz 自带,已被
+"链长>1"的情形自然折算),本脚本把两者的一致性作为断言核对(不一致时打印
+实测计数,不覆盖/不静默)。
+
+N>1(④ⁿ³)按**车**分色 + 线型区分模式(人工裁决 2026-09-11):单纯按模式
+三类上色时,N=3 的三台车在单测线场景里全部压在同一条 East 值上,三条线
+完全重叠成一条,读者看不出"三台车各管一段"这个 ④ⁿ³ 与 ④ⁿ¹ 的**唯一区别**
+(也是它快一倍的原因)。故 N>1 时:每台车一个基色(与 ③ 同一套
+`FOLLOWER_COLORS`),探査段=该车基色实线,绕路段=该车基色虚线,切换点仍是
+黑色 marker(不按车分色 —— 切换点本身的车归属已经由它所在的实线/虚线颜色
+表达)。另在各车 North 分段边界(`i * x_max_m / n_vehicles`)画浅灰虚线 +
+段号,灰度打印下也能看出分段。N=1 时不受影响,维持原双色方案。
 """
 from __future__ import annotations
 
@@ -153,12 +162,23 @@ def _mode_class(mode: np.ndarray) -> np.ndarray:
     return cls
 
 
-def _plot_adaptive_vehicle(ax, pos: np.ndarray, mode: np.ndarray) -> int:
+def _plot_adaptive_vehicle(ax, pos: np.ndarray, mode: np.ndarray, *,
+                           base_color: "str | None" = None) -> int:
     """按 vehicle_mode 分段上色画一台车;返回本车的绕路(excursion)**齿数**。
 
     分段(上色用):对 `cls`(survey/excursion/switch 三类折算)做游程编码,
     survey/excursion 各段画线,switch 段(下潜/上浮期间车不动)在该段起点画
     一个 marker,不画线。
+
+    `base_color`:
+      - None(N=1 时用)—— survey/excursion 各用固定的 `SURVEY_COLOR`/
+        `EXCURSION_COLOR`(与车无关的模式两色方案)。
+      - 给定颜色(N>1 时用,传该车的 `FOLLOWER_COLORS[k]`)—— **按车分色**:
+        survey 段 = 该车基色实线,excursion 段 = 该车基色**虚线**(人工裁决
+        2026-09-11:N>1 时多台车共用同一条测线,单纯按模式上色会让所有车的
+        探査段压成同一条线,看不出"按车分段"这个 ④ⁿ³ 相对 ④ⁿ¹ 的关键差异)。
+        switch marker 仍固定用 `SWITCH_COLOR`(黑色)—— 车的归属已经由它前后
+        相接的实线/虚线颜色表达,marker 本身不需要再分色。
 
     ⚠ 实测发现原始 mode 序列是 SURVEY→DESCEND→OBSERVE→ASCEND→RETURN→SURVEY
     (ASCEND 夹在 OBSERVE 与 RETURN **之间**,不是在 RETURN 之后)——与人工消息
@@ -170,6 +190,10 @@ def _plot_adaptive_vehicle(ax, pos: np.ndarray, mode: np.ndarray) -> int:
     与 npz 自带的 `n_excursions` 定义对齐,不受这一发现影响
     ——上色分段本身仍按 cls 三类进行,只是计数口径分开。
     """
+    survey_c = base_color if base_color is not None else SURVEY_COLOR
+    excursion_c = base_color if base_color is not None else EXCURSION_COLOR
+    excursion_ls = "--" if base_color is not None else "-"
+
     cls = _mode_class(mode)
     n = len(cls)
     n_teeth = int(np.sum((mode[:-1] != MODE_DESCEND) & (mode[1:] == MODE_DESCEND)))
@@ -182,10 +206,10 @@ def _plot_adaptive_vehicle(ax, pos: np.ndarray, mode: np.ndarray) -> int:
             j += 1
         c = cls[i]
         if c == 0:
-            ax.plot(pos[i:j + 1, 1], pos[i:j + 1, 0], "-", color=SURVEY_COLOR,
+            ax.plot(pos[i:j + 1, 1], pos[i:j + 1, 0], "-", color=survey_c,
                     linewidth=TRAJ_LW, zorder=4)
         elif c == 1:
-            ax.plot(pos[i:j + 1, 1], pos[i:j + 1, 0], "-", color=EXCURSION_COLOR,
+            ax.plot(pos[i:j + 1, 1], pos[i:j + 1, 0], excursion_ls, color=excursion_c,
                     linewidth=TRAJ_LW, zorder=5)
         else:  # switch:原地不动,画点不画线
             ax.plot(pos[i, 1], pos[i, 0], "o", color=SWITCH_COLOR,
@@ -194,7 +218,22 @@ def _plot_adaptive_vehicle(ax, pos: np.ndarray, mode: np.ndarray) -> int:
     return n_teeth
 
 
+def _draw_segment_boundaries(ax, x_max_m: float, n_vehicles: int) -> None:
+    """N>1 时,在各车 North 分段边界画浅灰虚线 + 段号(灰度打印也能看出分段)。
+
+    分段边界严格等分 `x_max_m`(与任务分配的 `_owns` 归属谓词一致 —— 车 k
+    负责 `North ∈ [k*x_max/n, (k+1)*x_max/n)`,S0_seed0 的 `visit_by` 实测
+    核对过这一点,见 task-11 报告)。
+    """
+    for i in range(1, n_vehicles):
+        b = x_max_m * i / n_vehicles
+        ax.axhline(b, color="#aaaaaa", linestyle=":", linewidth=0.8, zorder=1)
+        ax.text(1.0, b, f"{i-1}|{i}", fontsize=5, color="#888888",
+                ha="left", va="bottom", zorder=1)
+
+
 def _adaptive_legend_handles():
+    """N=1 用:模式两色方案的图例。"""
     return [
         mlines.Line2D([], [], color=SURVEY_COLOR, lw=TRAJ_LW, label="探査(survey)"),
         mlines.Line2D([], [], color=EXCURSION_COLOR, lw=TRAJ_LW,
@@ -202,6 +241,21 @@ def _adaptive_legend_handles():
         mlines.Line2D([], [], color=SWITCH_COLOR, marker="o", linestyle="None",
                       markersize=4.0, label="模式切换(descend/ascend)"),
     ]
+
+
+def _adaptive_legend_handles_multi(n_veh: int):
+    """N>1 用:颜色=车、线型=模式 的两段式图例。"""
+    handles = [mlines.Line2D([], [], color=FOLLOWER_COLORS[k % len(FOLLOWER_COLORS)],
+                             lw=TRAJ_LW, label=f"AUV{k}") for k in range(n_veh)]
+    handles += [
+        mlines.Line2D([], [], color="#555555", lw=TRAJ_LW, linestyle="-",
+                      label="探査(实线)"),
+        mlines.Line2D([], [], color="#555555", lw=TRAJ_LW, linestyle="--",
+                      label="绕路(虚线)"),
+        mlines.Line2D([], [], color=SWITCH_COLOR, marker="o", linestyle="None",
+                      markersize=4.0, label="模式切换"),
+    ]
+    return handles
 
 
 def plot_one(leaf: str) -> dict:
@@ -241,16 +295,22 @@ def plot_one(leaf: str) -> dict:
             pos_all = d["vehicle_pos"]
             mode_all = d["vehicle_mode"]
             n_veh = pos_all.shape[1]
+            per_vehicle = n_veh > 1
+            if per_vehicle:
+                _draw_segment_boundaries(ax, mw.world.x_max_m, n_veh)
             n_ex = 0
             for k in range(n_veh):
-                n_ex += _plot_adaptive_vehicle(ax, pos_all[:, k, :], mode_all[:, k])
+                bc = FOLLOWER_COLORS[k % len(FOLLOWER_COLORS)] if per_vehicle else None
+                n_ex += _plot_adaptive_vehicle(ax, pos_all[:, k, :], mode_all[:, k],
+                                               base_color=bc)
             teeth[fname] = n_ex
             n_excursions_npz = int(d["n_excursions"]) if "n_excursions" in d.files else None
             if n_excursions_npz is not None and n_ex != n_excursions_npz:
                 print(f"  ⚠ {leaf}/{fname}: 画图数出的绕路段数 {n_ex} != "
                       f"npz 自带 n_excursions {n_excursions_npz}")
-            ax.legend(handles=_adaptive_legend_handles(), fontsize=5.5,
-                      loc="upper right", framealpha=0.85)
+            handles = (_adaptive_legend_handles_multi(n_veh) if per_vehicle
+                      else _adaptive_legend_handles())
+            ax.legend(handles=handles, fontsize=5.5, loc="upper right", framealpha=0.85)
         d.close()
 
     axes[0].set_ylabel("North [m]", fontsize=7)
