@@ -93,12 +93,22 @@ D18 起分界从 `t_complete_s` 改为 `t_finish_s`,漏点组才不会退回整�
 `metrics_for(*ALL_SCENARIOS)` / `metrics_visible_for(ALL_SCENARIOS)` 取数,
 行为不受影响。
 
-**均衡族不进单机的表**:`jain_fairness*` 与 `load_imbalance_*` 的
-`applies_to` 排除了 `adaptive`。N=1 时"机间均衡"无定义;N=3 时它在技术上
-可算(三台确有各自航程),但与另外三个场景"均衡是被优化的目标"语义不同 ——
-同質自適応 的均衡纯由 North 均分几何决定,没有任何优化。统一排除,
-避免读者把它误读成"第 4 类方法的均衡算法更好"。挡法与 `time_efficiency*`
-被挡在三方法表外完全相同,不新造机制。
+**均衡族对四臂全部开放(R26,2026-09-11 人工裁决,撤销 R1 的排除)**:
+`jain_fairness*` 与 `load_imbalance_*` 的 `applies_to` 回到默认 `ALL_ARMS`。
+
+R1 当初排除 `adaptive` 的理由是"同質自適応 的均衡纯由 North 均分几何决定,
+不是被优化的目标,怕读者误读成第 4 类的均衡算法更好"。18 个合成实例跑完后
+这条理由不成立了 —— **实测方向恰好相反**:`adaptive_n3` 的距離不均衡
+52%~72%、時間不均衡 35%~75%(提案 ①、二段式 ② 都在 15% 以下)。
+"North 三等分 != 负载三等分"正是这一族要量的东西,遮住它等于隐去了对照组
+最明显的短板。⇒ 出这四列,并在报告里写明"第 4 类的均衡不是被优化出来的,
+是几何分带的副产物",而不是把列删掉。
+
+⚠ **N=1 的退化不靠 `applies_to` 挡**:`applies_to` 按**场景**生效,而机数是
+同一场景内的可调参数(`adaptive_n1` 与 `adaptive_n3` 同属 `SCENARIO_ADAPTIVE`)。
+单机没有"机间均衡"可言,而公式会给出 0.0 / 1.0,读起来像"完美均衡"。
+所以由 `AdaptiveResult.summary()` 在 `n_vehicles < 2` 时**不产出这四个键**,
+`report.py` 遇缺键记 "—"。
 """
 from __future__ import annotations
 
@@ -497,8 +507,7 @@ METRICS: Tuple[MetricSpec, ...] = (
                    "min-max VRP 的直接效果就体现在这里。"
                    "⚠ **n 小时很钝**:两台差 13% 也能给出 0.995 —— "
                    "要看出差别请读 load_imbalance_* 那两列。",
-        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}",
-        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
+        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}"),
     MetricSpec(
         key="jain_fairness_time",
         label_zh="時間均衡度",
@@ -509,8 +518,7 @@ METRICS: Tuple[MetricSpec, ...] = (
         definition="与上一行**同一个公式、不同的量**。分母用的是各机真正在干活"
                    "(移動 + 停留)的时长,不是任务总时长 —— 用总时长的话所有机都一样,"
                    "量不出任何东西。**决定完成时刻的是这一列,不是距离那一列。**",
-        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}",
-        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
+        better=HIGHER_BETTER, family=FAMILY_BALANCE, fmt="{:.3f}"),
     MetricSpec(
         key="load_imbalance_distance_frac",
         label_zh="距離不均衡",
@@ -524,8 +532,7 @@ METRICS: Tuple[MetricSpec, ...] = (
                    "= 逐拍位移的欧氏长度之和(`follower_distance_m[-1, i]`),"
                    "含投影点腿与重规划改道,**不含 Leader**(它走的是测线,不参与均衡)。"
                    "max_i d_i <= 0(全队没动过)时按 0.0 处理。",
-        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}",
-        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
+        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}"),
     MetricSpec(
         key="load_imbalance_time_frac",
         label_zh="時間不均衡",
@@ -544,8 +551,7 @@ METRICS: Tuple[MetricSpec, ...] = (
                    "距離 4.42% / 時間 2.29%,原因是逐次重规划持续把活摊开)。"
                    "跨场景看这条更清楚:提案在 7 个场景里時間不均衡 0.15%~2.94%,"
                    "而二段式 0.20%~13.09% —— 见 logs/Comparasion_0825.md。",
-        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}",
-        applies_to=(SCENARIO_VRP, SCENARIO_TWOPHASE, SCENARIO_LAWNMOWER)),
+        better=LOWER_BETTER, family=FAMILY_BALANCE, fmt="{:.1%}"),
 
     # ================= ④ 通信コスト =======================================
     MetricSpec(

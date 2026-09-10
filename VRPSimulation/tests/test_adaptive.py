@@ -238,3 +238,53 @@ def test_each_vehicle_surveys_only_its_own_north_segment(mw):
     # 起点也要偏移到各自段的南端
     assert abs(res.leader_north_m[0, 1] - segs[1][0]) < 1e-6
     assert abs(res.leader_north_m[0, 2] - segs[2][0]) < 1e-6
+
+
+# ---------------- R26:負荷均衡族を第 4 类にも出す ----------------
+def test_busy_time_is_per_vehicle_not_the_mission_length(mw):
+    """R26:各机稼働時間 = **自分が最後に何かをした時刻**(自機の終了時刻)。
+
+    修正前は `np.full(V, 有効区間長)` —— 3 台が逐位同じ値になり、
+    `load_imbalance_time_frac` が構造的に 0.0 に落ちる。「完璧に均衡」と
+    読めてしまうが、実際は先に自段を終えた機が MODE_SURVEY のまま
+    (`leader.finished` ⇒ 動かない)遊んでいるだけ。第 4 类には IDLE 態が
+    無いので「非 IDLE の拍数」がそのままでは使えず、**自機が最後に動いた
+    /切換計時した時刻**で代用する —— これは記録配列から一意に決まる確定量
+    (推定ではない)。
+    """
+    res = run_adaptive(AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=3), mw)
+    bt = np.asarray(res.busy_time_s, dtype=float)
+    assert bt.size == 3
+    # 最も遅い 1 台の終了時刻 = 任務終了時刻(定義上)
+    assert bt.max() == pytest.approx(res.t_finish_s, abs=2 * res.cfg.dt_s)
+    assert bt.min() < bt.max() - 1.0, \
+        "3 台とも同値 => 先に終わった機の遊びを引けていない(修正前の退化)"
+
+
+def test_balance_keys_present_for_three_vehicles(mw):
+    """N>=2 なら機間均衡は定義できる。式は `metrics_util.balance_metrics` と同一。"""
+    res = run_adaptive(AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=3), mw)
+    s = res.summary()
+    for k in ("jain_fairness", "jain_fairness_time",
+              "load_imbalance_distance_frac", "load_imbalance_time_frac"):
+        assert k in s, f"{k} が出ていない"
+    d = np.asarray(s["per_follower_distance_m"], dtype=float)
+    assert s["load_imbalance_distance_frac"] == pytest.approx(
+        (d.max() - d.min()) / d.max())
+    t = np.asarray(res.busy_time_s, dtype=float)
+    assert s["load_imbalance_time_frac"] == pytest.approx(
+        (t.max() - t.min()) / t.max())
+    assert s["max_busy_time_s"] == pytest.approx(t.max())
+    # North 均等分割は目標数を均等にしない => 実際に大きく偏るはず
+    assert s["load_imbalance_distance_frac"] > 0.10, \
+        "偏りゼロ? North 分割が目標分布に対して均等になってしまっている"
+
+
+def test_balance_keys_absent_for_single_vehicle(mw):
+    """N=1 に「機間均衡」は無い。0.0 を出すと「完璧に均衡」と誤読される => キーごと出さない
+    (`report.py` は欠キーを "—" と書く)。"""
+    s = run_adaptive(AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=1),
+                     mw).summary()
+    for k in ("jain_fairness", "jain_fairness_time",
+              "load_imbalance_distance_frac", "load_imbalance_time_frac"):
+        assert k not in s, f"{k} が N=1 で出ている"

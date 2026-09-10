@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from vrpsim.contracts.config import DEFAULT_DATA_DIR  # noqa: E402
+from vrpsim.contracts.metrics import METRIC_BY_KEY  # noqa: E402
 from vrpsim.contracts.mission import MissionConfig  # noqa: E402
 from vrpsim.contracts.synth import MOTHRA_CLUSTER_EPS_M  # noqa: E402
 from vrpsim.synth import synth_scenario_dir  # noqa: E402
@@ -315,8 +316,10 @@ def overrun_incident_section(buf) -> None:
           "正确性。\n", file=buf)
     print(f"**处置**：在正常负载下重跑 `S2_seed3` 一次，**取到什么算什么，未做"
           f"任何筛选**。重跑后 `S2_seed3` 的求解挂钟回到 **{s2_seed3_wall:.1f} "
-          f"s**（现在全部 18 个走 OR-Tools 的实例分布在 "
-          f"{min(walls):.1f}–{max(walls):.1f} s，已无异常值）。\n", file=buf)
+          f"s**（本版全部 {len(walls)} 个走 OR-Tools 的实例落在 "
+          + (f"{min(walls):.1f} s（逐个相同）" if max(walls) - min(walls) < 0.05
+             else f"{min(walls):.1f}–{max(walls):.1f} s")
+          + "，已无异常值）。\n", file=buf)
     print("⚠ **重跑结果与首轮异常值那次逐位相同**"
           "（`t_per_target_s`/`max_distance_m` 等全部指标未变一位，`git diff` "
           "为空）——**这更正了 R24 最初的因果推测**：不是\"多花 10 倍时间搜出了"
@@ -325,6 +328,231 @@ def overrun_incident_section(buf) -> None:
           "噪声。`S2_seed3` 在 5 个 seed 里 `t_per_target_s`/`max_distance_m` "
           "确实最优，但这是该 seed 目标几何本身的性质，与求解时长无关。\n",
           file=buf)
+    print("⚠ **上一段「稳定收敛到同一个解」这句话的适用范围已被 ⑦ 节收窄**："
+          "它由 `S2_seed3` 一个实例的重跑得出，而 R26 的全量重跑显示 `S1` 的 ② "
+          "**会**因迭代数不同而给出不同的解。⑥ 真正被证成的部分（312.1 s 那次"
+          "多花的时间没换来任何改进）不受影响。\n", file=buf)
+
+
+# ======================================================================
+# 主対比総表 —— 6 场景 x 5 臂 x 5 个关键指标(2026-09-11 人工指定)
+# ======================================================================
+# 指标口径**一律**取自 `contracts/metrics.py` 的 `MetricSpec`(标签、单位、方向、
+# 格式都从那里读),与真实场景三方法对比实验(`logs/Comparasion_0825.md`,由
+# `11_compare_all_scenarios.py` 产出)**逐字同一份定义** —— 本脚本不新造口径,
+# 也不在这里重算任何数,只把 `17_compare_arms.py` 已落盘的 CSV 横向拼接。
+MAIN_METRIC_KEYS: Tuple[str, ...] = (
+    "t_per_target_s",                  # 単位目標あたり所要时间(跨场景可比的效率)
+    "t_complete_s",                    # 1 总工作时间
+    "load_imbalance_time_frac",        # 2 Follower 稼働時間(観測 + 移動)不均衡度
+    "fleet_distance_m",                # 3 总航行距离(含 Leader)
+    "load_imbalance_distance_frac",    # 4 航行距离不均衡度
+)
+
+_BETTER_TEXT = {"low": "↓ 越小越好", "high": "↑ 越大越好", "flat": "= 应基本恒定"}
+
+
+def twophase_split(leaf_id: str):
+    """从落盘的 `twophase.npz` 读回「每台车分到几个目标、走了多远」。
+
+    与 ⑤⑥ 节同一原则:**读已经落盘的记录数组,不重算任何指标**
+    (`vehicle_distance_m[-1]` 是累计航程的终值,`visit_by` 是逐目标的归属)。
+    """
+    path = os.path.join(DEFAULT_DATA_DIR, "arms", leaf_id, "twophase.npz")
+    with np.load(path, allow_pickle=False) as f:
+        d = f["vehicle_distance_m"][-1]
+        vb = f["visit_by"]
+    return {"d": [float(x) for x in d],
+            "n": [int(x) for x in np.bincount(vb, minlength=len(d))]}
+
+
+def main_metric_table(buf, data, key: str) -> None:
+    spec = METRIC_BY_KEY[key]
+    print(f"**`{key}`** —— {spec.label_zh} / {spec.label_ja} [{spec.unit}] "
+          f"{_BETTER_TEXT[spec.better]}", file=buf)
+    print("", file=buf)
+    print(f"> 公式:`{spec.formula}`", file=buf)
+    print("", file=buf)
+    print("| 场景 | " + " | ".join(ARM_LABEL[a] for a in ARM_ORDER) + " |", file=buf)
+    print("|---|" + "---|" * len(ARM_ORDER), file=buf)
+    for s in ALL_SCENARIOS:
+        cells = [fmt_cell(data, s, a, key, spec.fmt) for a in ARM_ORDER]
+        print(f"| `{s}` | " + " | ".join(cells) + " |", file=buf)
+    print("", file=buf)
+
+
+def main_table_section(buf, data) -> None:
+    print("## 主対比総表:6 场景 x 5 臂 x 5 个关键指标", file=buf)
+    print("", file=buf)
+    print("场景按目标密度/规模排序(`S5b` 1.2/ha → `S1` 8.8/ha,再到两个 10 ha 的 "
+          "`S2`/`S3`),同 ⓪ 的画像表。**指标定义与真实场景三方法对比实验"
+          "(`logs/Comparasion_0825.md`)完全一致**——都取自 "
+          "`vrpsim/contracts/metrics.py` 的同一份 `MetricSpec`,本节不新造口径、"
+          "不重算任何数。", file=buf)
+    print("", file=buf)
+    for key in MAIN_METRIC_KEYS:
+        main_metric_table(buf, data, key)
+
+    print("⚠ 无 `±` 的单元格 = 确定性单实例(`S0`/`S5a`/`S5b`,各 1 个 seed),"
+          "**不存在 std,并非遗漏**;带 `±` 的为 5 个 seed 的均值 ± 样本标准差"
+          "(`ddof=1`,同 D20 口径)。`—` = 该臂**结构上没有这个量,不是 0**。", file=buf)
+    print("", file=buf)
+
+    # ---- 五条必须随表走的口径说明(裁决 R26) ----------------------------
+    print("### 读这张表必须同时读的五条口径", file=buf)
+    print("", file=buf)
+    print("**(a) `adaptive_n1` 的两列不均衡度是 `—`,不是 0。** 单机没有「机间"
+          "均衡」可言;公式硬算会给出 0.0(读起来像「完美均衡」),那是把「只有"
+          "一台车」误报成「调度得好」。按 R26 由 `AdaptiveResult.summary()` 在 "
+          "`n_vehicles < 2` 时**不产出这四个键**来处置,`report.py` 遇缺键写 `—`。",
+          file=buf)
+    print("", file=buf)
+    print("**(b) 第 4 类的均衡不是被优化出来的,是几何分带的副产物。** "
+          "`vrp`(min-max 局部VRP)与 `twophase`(min-max 全局VRP)把均衡当作"
+          "**优化目标**;`lawnmower` 是等宽分带;`adaptive_n3` 则是把 North 方向"
+          "**三等分**后各扫各的、**完全无协调**。所以它这两列大,说的是「North "
+          "三等分 ≠ 负载三等分」,而不是「它的均衡算法差」——它根本没有均衡算法。",
+          file=buf)
+    print("", file=buf)
+    print("**(c) 稼働時間 `T_i` 的口径在第 4 类上是场景专属的(R26)。** "
+          "`vrp`/`twophase`/`lawnmower` 取「非 IDLE(移動 + 停留)的时长」;第 4 类"
+          "的状态机(`MODE_SURVEY/DESCEND/OBSERVE/ASCEND/RETURN`)**没有 IDLE 态**,"
+          "先扫完自己那段的机会停在 `MODE_SURVEY` 上不动,直接套用会让三台的 `T_i` "
+          "**逐位相同**、不均衡度结构性恒为 0。故第 4 类的 `T_i` 取**该机最后一次"
+          "做事的时刻**(不在 `MODE_SURVEY`,或本拍航程有增量),语义与另外三个场景"
+          "的「扣掉干等」一致,且由落盘数组逐拍读出,是确定量而非估计。详见 "
+          "`vrpsim/adaptive.py::AdaptiveResult.busy_time_s` 的注释。", file=buf)
+    print("", file=buf)
+    print("**(d) `fleet_distance_m` 含 Leader,`lawnmower` 天生最大。** 它是「全部 "
+          "AUV 加起来走了多少米」:`vrp`/`twophase` = Leader 测线 + 2 台 Follower;"
+          "`lawnmower` = 3 台各自扫完自己那条全覆盖带;第 4 类没有独立 Leader,"
+          "测线航程已计入各车。⇒ `lawnmower` 的大不是「效率低」的独立证据——"
+          "**全覆盖扫描按定义就要走完全场**;该看的是它换来了什么(覆盖率同为 "
+          "100%,而时间最长)。", file=buf)
+    print("", file=buf)
+    print("**(e) 不均衡度大也不等于「均衡算法差」——min-max 优化的是最大值,"
+          "不是均差。** 最刺眼的一格是 `S5a` 的 ②(距離 53.0% / 時間 45.8%),"
+          "但那是 min-max 的**最优解本身**长这样:", file=buf)
+    print("", file=buf)
+    _split = twophase_split("S5a_seed0")
+    print("| `S5a_seed0` ② 二段式 | 車 0 | 車 1 |", file=buf)
+    print("|---|---|---|", file=buf)
+    print(f"| 分到的目标数 | {_split['n'][0]} | {_split['n'][1]} |", file=buf)
+    print(f"| 航程 [m] | {_split['d'][0]:.1f} | {_split['d'][1]:.1f} |", file=buf)
+    print("", file=buf)
+    print("車 1 只拿到 3 个目标却走得最远 —— 因为那 3 个属于**场地最远端的那个簇**,"
+          "谁去都得付这段航程;把近处的活再匀一些给它只会把**最大值**推高。"
+          "min-max 的目标函数是 `min max_i d_i`,它对 `min_i d_i` 不作任何要求,"
+          "所以**稀疏 + 远簇**的场景里最优解天然偏。⇒ 这一族要分两步读:"
+          "先看**是不是**在优化均衡(观察 C 最后一列),再看数值。"
+          "④ⁿ³ 的 40%~72% 与 ② 的这一格性质完全不同:前者是"
+          "**没人管**,后者是**管了、但最优解就是这样**。", file=buf)
+    print("", file=buf)
+
+    # ---- 从同一批 mean_std 现算的观察,不手写数字 ------------------------
+    print("### 观察 C:均衡度上的分层(数字全部由本表同一批数现算)", file=buf)
+    print("", file=buf)
+    print("| 腕 | 距離不均衡 范围(6 场景) | 時間不均衡 范围(6 场景) | "
+          "均衡是否被优化 |", file=buf)
+    print("|---|---|---|---|", file=buf)
+    optimised = {"vrp": "**是**(min-max 局部VRP)",
+                 "twophase": "**是**(min-max 全局VRP)",
+                 "lawnmower": "否(等宽分带,几何上天然均衡)",
+                 "adaptive_n1": "不适用(单机)",
+                 "adaptive_n3": "**否**(North 三等分,无协调)"}
+    for arm in ARM_ORDER:
+        rng = []
+        for key in ("load_imbalance_distance_frac", "load_imbalance_time_frac"):
+            vals = [mean_std(data, s, arm, key)[0] for s in ALL_SCENARIOS]
+            vals = [v for v in vals if v is not None]
+            rng.append(f"{min(vals):.1%} – {max(vals):.1%}" if vals else "—")
+        print(f"| {ARM_LABEL[arm]} | {rng[0]} | {rng[1]} | {optimised[arm]} |",
+              file=buf)
+    print("", file=buf)
+
+    # 航程效率:每确认一个目标全队要走多少米(目标数已归一,跨场景可比)
+    print("### 观察 D:每确认一个目标,全队要走多少米", file=buf)
+    print("", file=buf)
+    print("`fleet_distance_m` 本身随场地大小走,跨场景不可直接比;除以実測観測数"
+          "之后才可比(= `distance_per_target_m`,`17_compare_arms.py` 已经算好并"
+          "落进 CSV,此处**读回,不重算**):", file=buf)
+    print("", file=buf)
+    print("| 场景 | " + " | ".join(ARM_LABEL[a] for a in ARM_ORDER) + " |", file=buf)
+    print("|---|" + "---|" * len(ARM_ORDER), file=buf)
+    for s in ALL_SCENARIOS:
+        cells = [fmt_cell(data, s, a, "distance_per_target_m", "{:.1f}")
+                 for a in ARM_ORDER]
+        print(f"| `{s}` | " + " | ".join(cells) + " |", file=buf)
+    print("", file=buf)
+
+
+# ======================================================================
+# ⑦ 二段式的 OR-Tools 解不是逐位可复现的(R26 重跑时发现)
+# ======================================================================
+# R26 为了让均衡族进表,把 18 个实例全部用新契约重跑了一次 `17_compare_arms.py`。
+# 重跑前后逐行核对 `logs/arms_summary.md`(git diff)发现:①③④ 三类的全部
+# 数字、以及 ② 在 13 个实例上的数字**逐位不变**,唯独 `S1` 的 ② 变了。
+# 本节把这件事如实记下来,并现算重跑后的分布。老数字取自上一版报告
+# (commit 45fe14d),那一版已经被这一版覆盖,故只能作为字面引用写死。
+_S1_TWOPHASE_OLD = {"t_per_target_s": (53.8, 1.0),   # 45fe14d 的 `S1` ② 列
+                    "t_complete_s": (2366.0, 44.0)}
+
+
+def twophase_reproducibility_section(buf, data) -> None:
+    cfg = MissionConfig()
+    print("## ⑦ 二段式的全局VRP 解**不是逐位可复现**的(R26 重跑时发现)", file=buf)
+    print("", file=buf)
+    print("R26(把均衡族加进表)要求把 18 个实例全部重跑一遍。重跑前后逐行核对"
+          "上一版报告(`45fe14d`)发现:**① 局部VRP、③ lawnmower、④ 同質自適応"
+          "(n=1/n=3)的全部数字逐位不变;② 二段式除 `S1` 外的 5 个场景,"
+          "报告里的每一格(均值与 std)也逐位不变**——唯独 `S1` 的 ② 变了:",
+          file=buf)
+    print("", file=buf)
+    print("| 量 | 上一版(`45fe14d`) | 本版(重跑后) | 变化 |", file=buf)
+    print("|---|---|---|---|", file=buf)
+    for key, unit in (("t_per_target_s", "s/目标"), ("t_complete_s", "s")):
+        om, os_ = _S1_TWOPHASE_OLD[key]
+        nm, ns, _ = mean_std(data, "S1", "twophase", key)
+        print(f"| `{key}` [{unit}] | {om:.1f} ± {os_:.1f} | {nm:.1f} ± {ns:.1f} | "
+              f"**{100 * (nm - om) / om:+.1f}%** |", file=buf)
+    print("", file=buf)
+    print("⚠ **核对口径的边界**:上一版报告只落了均值 ± std,没有逐 seed 的原始值,"
+          "所以「逐位不变」是**对报告里那一格**说的。逐 seed 可核对的只有 `S2`"
+          "(R24/R25 把 5 个 seed 的 `t_per_target_s`/`max_distance_m` 写进了裁决"
+          "记录),核对结果**全部相同**。`S3` 与 `S1` 的逐 seed 原始值随重跑被覆盖,"
+          "无法再回溯。", file=buf)
+    print("", file=buf)
+    print("**成因(机制上确定,不是推测)**:② 对 44 个目标解**一次全局 min-max "
+          f"VRP**,超过精确阈值 `vrp_exact_max_targets = {cfg.vrp_exact_max_targets}`,"
+          f"必然走 OR-Tools 侧,用的是**挂钟**预算 `global_vrp_time_limit_s = "
+          f"{cfg.global_vrp_time_limit_s:g} s`。OR-Tools 的引导式局部搜索(GLS)"
+          "会**吃满**这个预算,所以「30 s 内做完多少次迭代」取决于当时机器的负载 "
+          "⇒ 返回的局部最优可以不同。① 的局部VRP 不受影响:它 18 个实例全部走"
+          "**精确解**(见 ⑤ 节),精确解与耗时无关。③④ 不解 VRP。", file=buf)
+    print("", file=buf)
+    print("**为什么只有 `S1` 变**:`S2`/`S3` 同为 44 点,但它们的 GLS 在 30 s 内"
+          "已经收敛(`S2` 逐 seed 核对相同;`S3` 是「均值与 std 逐位不变」的推断,"
+          "见上一条边界说明);`S1`(500×100、单車道、密度 8.8/ha)"
+          "的搜索到 30 s 时**还在改进**,于是迭代数一变、解就变。本版全部 16 个走 "
+          "OR-Tools 的实例挂钟均为 30.1 s(上一版为 30.1–34.0 s),说明本版是在"
+          "更空闲的机器上跑的,迭代做得更多 —— 这也解释了为什么本版的 `S1` ② "
+          "**更快**(52.7 < 53.8):它拿到了更好的路线。", file=buf)
+    print("", file=buf)
+    print("⚠ **这条更正了 R25 结论的适用范围。** R25 由 `S2_seed3` 重跑逐位相同"
+          "得出「该 OR-Tools 调用在正常预算内就能稳定收敛到同一个解」——"
+          "那句话**只对 `S2` 成立,不能推广**。`S1` 就是反例。R25 真正被证成的"
+          "那一半(312.1 s 那次多花的时间没换来任何改进)不受影响。", file=buf)
+    print("", file=buf)
+    print("**对结论的影响:无。** 波动幅度约 2%,远小于 ② 与 ① 的差距:"
+          "`S1` 上 ②/① 由 1.65× 变为 "
+          f"{mean_std(data, 'S1', 'twophase', 't_per_target_s')[0] / mean_std(data, 'S1', 'vrp', 't_per_target_s')[0]:.2f}×,"
+          "方向与量级都不变;六个场景里 ① 全胜的格局也不变。", file=buf)
+    print("", file=buf)
+    print("**若需要逐位可复现的 ②**:把 OR-Tools 的终止条件从**挂钟预算**换成"
+          "**确定性预算**(迭代数 / `solution_limit`),代价是求解质量随机器速度"
+          "浮动改由「迭代数够不够」承担。⚠ 这会改变已发布的 ② 全部数值,"
+          "属契约变更,**未做,留待人工裁决**。", file=buf)
+    print("", file=buf)
 
 
 def main() -> None:
@@ -401,6 +629,8 @@ def main() -> None:
           "本表是本次实际用到的这 5 个 seed 的真实值,是 R11 基准的一个具体样本,"
           "**不是**又一次独立的 200-seed 量化,两者不矛盾即可,不强求对齐。\n",
           file=buf)
+
+    main_table_section(buf, data)
 
     # ---------- 三条单因子轴 ----------
     print("## 三条单因子对比轴\n", file=buf)
@@ -538,6 +768,7 @@ def main() -> None:
 
     solver_provenance_section(buf)
     overrun_incident_section(buf)
+    twophase_reproducibility_section(buf, data)
 
     print("## 参考锚点：切换成本参数敏感性（不做完整扫描,已裁决）\n", file=buf)
     print("Task 6 在 `S0` 上实测：`mode_switch_time_s=0`（不罚）时 "

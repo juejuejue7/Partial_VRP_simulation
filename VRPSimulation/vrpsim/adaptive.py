@@ -211,16 +211,40 @@ class AdaptiveResult:
 
     @property
     def busy_time_s(self) -> np.ndarray:
-        """各机稼働時間 (V,)。⑥ 負荷均衡族(`max_busy_time_s`)的输入。
+        """各机稼働時間 (V,) = **该机自己最后一次做事的时刻**。
 
-        ⚠ 本场景**没有** IDLE 态 —— `MODE_SURVEY/DESCEND/OBSERVE/ASCEND/RETURN`
-        五者穷举了全部状态,任一时刻都"在干活"(含原地切换计时)。与另外两个场景
-        "非 IDLE 才算稼働"的口径来源不同,但结果同构:全队自始至终都在这 5 个
-        模式之一,故稼働時間 = 有効区間总时长,对每台车逐位相同。
+        ⚠ R26 更正。本场景**没有** IDLE 态 —— `MODE_SURVEY/DESCEND/OBSERVE/
+        ASCEND/RETURN` 五者穷举了全部状态,所以"非 IDLE 的拍数"这条另外两个
+        场景用的口径在这里直接用会给出**全队逐位相同的任务全长**,
+        `load_imbalance_time_frac` 于是结构性地恒为 0.0 ——
+        读起来像"完美均衡",实际上只是量错了东西:先扫完自己 North 段的机
+        会停在 `MODE_SURVEY` 上不动(`leader.finished` 为真 ⇒ 主循环里
+        `if not veh.leader.finished` 拦住,既不推进测线也不产生位移),
+        那段时间它就是在**空转**,只是没有一个叫 IDLE 的模式号记录它。
+
+        ⇒ 口径:第 i 台的稼働時間 = **它最后一次"做了事"的时刻**,其中"做了事"
+        取『不在 `MODE_SURVEY`(即在下潜/観測/上浮/返航)』**或**『本拍累计航程
+        有增量』。这两项都是从落盘记录数组(`vehicle_mode` / `vehicle_distance_m`)
+        逐拍读出的**确定量,不是估计**;它与另外两个场景"扣掉干等的时间"
+        在语义上一致,故可以与它们并排进同一张表。
+
+        ⚠ 最慢那一台的值按定义等于任务终了时刻 —— 任务正是在最后一台做完时结束,
+        所以 `max_busy_time_s` 相对旧口径**几乎不变**(差一个 dt 量级);
+        变的是 min,也正是均衡族要看的那一端。
         """
-        dt = float(self.meta.get("dt_s", self.cfg.dt_s))
-        busy = float(self.active_mask.sum()) * dt
-        return np.full(int(self.cfg.n_vehicles), busy, dtype=FLOAT)
+        t = self.t_s
+        if t.size == 0:
+            return np.zeros(int(self.cfg.n_vehicles), dtype=FLOAT)
+        d = self.vehicle_distance_m
+        moved = np.zeros_like(d, dtype=bool)
+        moved[1:] = np.diff(d, axis=0) > 1e-9
+        working = (self.vehicle_mode != MODE_SURVEY) | moved
+        act = self.active_mask
+        out = np.zeros(working.shape[1], dtype=FLOAT)
+        for v in range(working.shape[1]):
+            idx = np.where(working[:, v] & act)[0]
+            out[v] = float(t[idx[-1]]) if idx.size else 0.0
+        return out
 
     def summary(self) -> Dict[str, Any]:
         """键集合照 `TwoPhaseResult.summary()`(D26/R18 裁决),三处差异:
@@ -314,9 +338,18 @@ class AdaptiveResult:
             #   照 lawnmower 的既有惯例不产出这些键(report.py 遇缺键记 "—")。
         }
         out["distance_per_target_m"] = (fleet / n_vis if n_vis else float("nan"))
-        # --- ⑥ 負荷均衡:D27/R1 已用 applies_to 结构性排除 `adaptive` ---------
-        #   (N=1 无"机间均衡"定义;N=3 时机间均衡纯由 North 均分几何决定,不是被
-        #   优化的目标,统一不产出,不调用 `metrics_util.balance_metrics`)。
+        # --- ⑥ 負荷均衡(R26:撤销 D27/R1 的结构性排除) -----------------------
+        #   N>=2 时机间均衡是有内容的实测量,且**方向对第 4 类不利**(North 三等分
+        #   != 负载三等分,实测距離不均衡 52%~72%),遮住它等于隐去对照组的短板。
+        #   走**同一个** `metrics_util.balance_metrics`,口径与另外三个场景逐字相同,
+        #   不新造公式;`busy_time_s` 的场景专属口径见该 property 的 docstring。
+        #
+        #   ⚠ N=1 **不产出这四个键**:单机没有"机间均衡"可言,而公式会给出
+        #   0.0 / 1.0,在表里读起来像"完美均衡"。缺键由 `report.py` 记 "—"。
+        #   这条不能靠 `applies_to` 挡 —— 它按场景生效,而机数是场景内的参数。
+        if int(self.cfg.n_vehicles) >= 2:
+            from .metrics_util import balance_metrics   # 局部 import,避免环依赖
+            out.update(balance_metrics(d, self.busy_time_s))
         return out
 
 

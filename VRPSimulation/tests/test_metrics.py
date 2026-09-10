@@ -509,13 +509,21 @@ def test_all_scenarios_stays_three_and_keeps_balance_family():
         assert k in keys, f"{k} 被挤出了三方法表 —— ALL_SCENARIOS 被扩容了"
 
 
-def test_balance_family_structurally_excluded_from_adaptive():
-    """均衡族对 N=1 无意义 => applies_to 必须排除 adaptive(同 time_efficiency 的挡法)。"""
+def test_balance_family_applies_to_adaptive_too():
+    """R26:均衡族对第 4 类**开放**(D27/R1 的结构性排除已撤销)。
+
+    撤销理由(2026-09-11 人工裁决):N>=2 时它是有内容的实测量 —— 18 实例上
+    `adaptive_n3` 的距離不均衡 52%~72%、時間不均衡 35%~75%,正是「North 均分
+    几何 != 负载均分」的直接证据。R1 当初担心读者误读成「第 4 类的均衡算法更好」,
+    但实测方向恰好相反:遮住它反而是隐去了对照组的真实短板。
+    N=1 的退化(0.0 会被读成「完美均衡」)改在 `AdaptiveResult.summary()` 里
+    **不产出这四个键**来处置 —— `applies_to` 按场景而非按机数生效,挡不住它。
+    """
     from vrpsim.contracts.metrics import METRIC_BY_KEY, SCENARIO_ADAPTIVE
     for key in ("jain_fairness", "jain_fairness_time",
                 "load_imbalance_distance_frac", "load_imbalance_time_frac"):
-        assert SCENARIO_ADAPTIVE not in METRIC_BY_KEY[key].applies_to, \
-            f"{key} 不应出现在单机的表里"
+        assert SCENARIO_ADAPTIVE in METRIC_BY_KEY[key].applies_to, \
+            f"{key} 应对四臂通用(R26)"
 
 
 def test_core_metrics_still_apply_to_adaptive():
@@ -524,12 +532,16 @@ def test_core_metrics_still_apply_to_adaptive():
         assert SCENARIO_ADAPTIVE in METRIC_BY_KEY[key].applies_to
 
 
-def test_metrics_for_four_methods_excludes_balance_and_time_efficiency():
+def test_metrics_for_four_methods_keeps_balance_but_not_time_efficiency():
+    """R26 后四臂表含均衡族;`time_efficiency*` 依旧被挡(循环论证,理由未变)。"""
     from vrpsim.contracts.metrics import ALL_ARMS, metrics_for
     keys = {m.key for m in metrics_for(*ALL_ARMS)}
     assert "t_per_target_s" in keys
+    assert "fleet_distance_m" in keys
     assert "time_efficiency" not in keys
-    assert "load_imbalance_time_frac" not in keys
+    for k in ("jain_fairness", "jain_fairness_time",
+              "load_imbalance_distance_frac", "load_imbalance_time_frac"):
+        assert k in keys, f"{k} 应进四臂表(R26)"
 
 
 def test_three_method_table_is_unchanged_by_the_extension():
