@@ -1722,8 +1722,12 @@ def _step_towards(pos: np.ndarray, goal: np.ndarray, v: float, dt: float
         for i, veh in enumerate(vehicles):
             if veh.mode == MODE_SURVEY:
                 if not veh.leader.finished:
+                    # ⚠ R13:航程取 Leader 自己的累计值之**差**,不要用 speed*dt。
+                    #   Leader.step 内部按折线段裁剪,最后一拍走的可能不足 speed*dt;
+                    #   用 speed*dt 会在收尾时多计一小段。
+                    _d0 = veh.leader.distance_m
                     veh.leader.step(dt)                       # 规范 2:推进测线
-                    veh.distance_m += cfg.vehicle_speed_mps * dt
+                    veh.distance_m += veh.leader.distance_m - _d0
                 veh.pos = veh.leader.position.copy()
                 pool = _observable(veh, i)                    # 规范 3
                 if pool:
