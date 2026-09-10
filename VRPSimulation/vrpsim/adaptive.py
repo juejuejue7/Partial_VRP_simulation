@@ -1,0 +1,363 @@
+# -*- coding: utf-8 -*-
+"""[第3层] 同质自適応 AUV 基线(D26)—— 单机声呐探査 + 相机観測状态机。
+
+架构与规格见 `contracts/adaptive.py` 模块 docstring(第 4 类架构:同一台 AUV
+既做探査又做観測)。本文件只实现运行时状态机与结果落盘,不重新定义任何行为
+口径 —— 口径全部来自 `AdaptiveConfig` 的属性(与另外三个场景共用同一份
+`MissionConfig`)。
+
+主循环:`vrpsim.agents.Leader` 承担测线推进(探査模式)。一台车任一时刻处于
+`MODE_SURVEY / MODE_DESCEND / MODE_OBSERVE / MODE_ASCEND / MODE_RETURN` 之一;
+绕路期间(非 MODE_SURVEY)**不调用** `leader.step()` —— 那就是"探査暂停",
+Leader 内部状态天然冻结,返回离开点后无缝接续测线,不需要保存/恢复。
+
+本任务(Task 6)只跑 `n_vehicles=1`;`north_segments`/`_owns` 已按 N 台的口径
+写好,但"每台一条独立测线"的分段路径构造是 Task 7 的范围,这里 N=1 时
+`seg == (0, north_extent)` 恰好退化为全场单条测线,与其它三个场景的
+`leader_track(mw.world, ...)` 用法逐位相同。
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+from msim.contracts.types import FLOAT
+from msim.geometry.window import window_contains_world
+
+from .agents import Leader
+from .contracts.adaptive import (MODE_ASCEND, MODE_DESCEND, MODE_OBSERVE,
+                                 MODE_RETURN, MODE_SURVEY, AdaptiveConfig)
+from .contracts.config import mothra_window_config
+from .windows import leader_track
+from .world import MothraWorld, build_mothra_world
+
+__all__ = ["AdaptiveResult", "run_adaptive", "save_adaptive_result",
+          "load_adaptive_result", "north_segments"]
+
+
+# ======================================================================
+# 几何 / 运动学辅助(按任务简报给定的实现,逐式照抄)
+# ======================================================================
+def north_segments(north_extent_m: float, n_vehicles: int) -> List[Tuple[float, float]]:
+    """North 均分成 n 段。最后一段的上界就是场地北界(闭区间,含边界点)。"""
+    h = float(north_extent_m) / int(n_vehicles)
+    return [(i * h, (i + 1) * h) for i in range(int(n_vehicles))]
+
+
+def _owns(seg: Tuple[float, float], north_m: float, is_last: bool) -> bool:
+    """静态归属谓词:seg_lo <= N < seg_hi;最后一段含北界。
+
+    ⚠ 它与窗口几何**正交** —— 车辆 i 出发时后方窗口会伸进车辆 i-1 的地盘,
+      那些目标不归它,在这里被过滤掉,不需要改 windows.py,也不会重复计数。
+    """
+    lo, hi = seg
+    return (lo <= north_m < hi) or (is_last and north_m == hi)
+
+
+def _step_towards(pos: np.ndarray, goal: np.ndarray, v: float, dt: float
+                  ) -> Tuple[np.ndarray, float, bool]:
+    """朝 goal 走一拍。返回 (新位置, 本拍走的 2D 水平距离, 是否已到达)。"""
+    d = goal - pos
+    r = float(np.hypot(d[0], d[1]))
+    step = v * dt
+    if r <= step or r == 0.0:
+        return goal.copy(), r, True
+    return pos + d * (step / r), step, False
+
+
+# ======================================================================
+# 单台车的运行时状态(骨架见任务简报)
+# ======================================================================
+@dataclass
+class _Vehicle:
+    """单台自適応 AUV 的运行时状态。`pos` 在构造后由调用方设为 `leader.position`。"""
+    leader: Leader             # 测线推进器(探査模式)
+    seg: Tuple[float, float]   # 自己的 North 段 [lo, hi)
+    is_last: bool              # 是否是最后一段(含北界)
+    mode: int = MODE_SURVEY
+    pos: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=FLOAT))
+    timer_s: float = 0.0       # 切换剩余计时
+    dwell_s: float = 0.0       # 拍照剩余计时
+    target_idx: int = -1       # 当前正前往的目标下标;-1 = 无
+    departure: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=FLOAT))
+    distance_m: float = 0.0
+    n_excursions: int = 0
+    switch_time_s: float = 0.0
+
+
+# ======================================================================
+# 结果
+# ======================================================================
+@dataclass
+class AdaptiveResult:
+    """一次同质自適応 AUV 基线仿真的产物。字段命名与 `TwoPhaseResult` 平行。"""
+    cfg: AdaptiveConfig
+    t_s: np.ndarray                      # (T,)
+    leader_north_m: np.ndarray           # (T,V) 每台测线推进器的 North 坐标;绕路期间冻结
+    vehicle_pos: np.ndarray              # (T,V,2) [x_N, y_E];MODE_SURVEY 时等于测线位置
+    vehicle_mode: np.ndarray             # (T,V) int32,模式常量
+    vehicle_distance_m: np.ndarray       # (T,V) 累计 2D 水平航程
+    visited_count: np.ndarray            # (T,)
+    visit_time_s: np.ndarray             # (n_targets,) 完成観测的时刻;未访问为 nan
+    visit_by: np.ndarray                 # (n_targets,) 由哪台车観测;未访问 -1
+    waypoint_ids: np.ndarray             # (n_targets,)
+    n_excursions: int                    # 全部车辆合计的绕路次数
+    switch_time_total_s: float           # 全部车辆合计的切换耗时
+    meta: Dict[str, Any] = field(default_factory=dict)
+
+    # --- 与另外两个场景平行的口径 ----------------------------------------
+    @property
+    def n_targets(self) -> int:
+        return int(self.waypoint_ids.size)
+
+    @property
+    def visited_mask(self) -> np.ndarray:
+        return ~np.isnan(self.visit_time_s)
+
+    @property
+    def coverage(self) -> float:
+        return float(self.visited_mask.mean()) if self.n_targets else 0.0
+
+    @property
+    def missed_wp_ids(self) -> List[int]:
+        return [int(w) for w in self.waypoint_ids[~self.visited_mask]]
+
+    @property
+    def per_vehicle_distance_m(self) -> np.ndarray:
+        return self.vehicle_distance_m[-1]
+
+    @property
+    def per_vehicle_visits(self) -> np.ndarray:
+        return np.asarray([int((self.visit_by == i).sum())
+                           for i in range(self.cfg.n_vehicles)], dtype=int)
+
+    @property
+    def t_finish_s(self) -> float:
+        """**実測**终了时刻 = 时间线记录到的最后一拍。
+
+        本场景没有二段式那样的"阶段边界" —— 终止判据(全部车辆归位测线、
+        走完、且无未観測的归属目标)本身就定义了收工时刻,时间线最后一行
+        正是判据刚好成立的那一拍,故直接取 `t_s[-1]`,不需要另存一个
+        `t_survey_s` 之类的分量。
+        """
+        return float(self.t_s[-1]) if self.t_s.size else 0.0
+
+    @property
+    def t_complete_s(self) -> float:
+        """任务**完成**时刻 = 全覆盖前提下的 `t_finish_s`;未全覆盖为 nan。"""
+        if self.coverage < 1.0:
+            return float("nan")
+        return self.t_finish_s
+
+    @property
+    def active_mask(self) -> np.ndarray:
+        """稼働率一类指标的**有効区間**:t <= t_finish_s(与另外两个场景同一口径)。"""
+        tf = self.t_finish_s
+        if not np.isfinite(tf):
+            return np.ones_like(self.t_s, dtype=bool)
+        return self.t_s <= tf + 1e-9
+
+
+# ======================================================================
+# 主循环
+# ======================================================================
+def run_adaptive(cfg: Optional[AdaptiveConfig] = None,
+                 world: Optional[MothraWorld] = None,
+                 *, verbose: bool = False) -> AdaptiveResult:
+    """跑一次同质自適応 AUV 基线(D26)。逐条对应 `contracts/adaptive.py` 行为规范 1-10。"""
+    cfg = cfg or AdaptiveConfig()
+    mw = world or build_mothra_world(cfg.sim)
+    ds = mw.dataset
+    n_t = ds.n
+    dt = cfg.dt_s
+    n_v = cfg.n_vehicles
+
+    # 车道间距 = 声呐幅宽,与另外三个场景同一惯例(base.window_width_m)。
+    window_cfg = mothra_window_config(look_back_m=cfg.window_look_back_m,
+                                      width_m=cfg.window_width_m)
+    segs = north_segments(mw.world.x_max_m, n_v)
+    path = leader_track(mw.world, cfg.window_width_m)
+
+    visit_time = np.full(n_t, np.nan, dtype=FLOAT)
+    visit_by = np.full(n_t, -1, dtype=np.int32)
+    visited = [False] * n_t
+
+    vehicles: List[_Vehicle] = []
+    for i, seg in enumerate(segs):
+        leader = Leader(cfg.base, path=path)
+        veh = _Vehicle(leader=leader, seg=seg, is_last=(i == n_v - 1))
+        veh.pos = leader.position.copy()
+        vehicles.append(veh)
+
+    def _observable(veh: _Vehicle, i: int) -> List[int]:
+        """归属自己(`_owns`)∩ 在自己窗口内 ∩ 未観測 的目标下标列表。
+
+        "在自己窗口内" 用 `window_contains_world` 判 —— 它的判据正是
+        `along_back_m(...) <= look_back_m 且 |横向偏移| <= width_m/2`
+        (`msim.geometry.window` 已验收实现,`vrpsim.planner.available_pool`
+        对另外两个场景的"窗口内"判定用的是同一个函数,这里沿用同一惯例)。
+        """
+        region = veh.leader.window(window_cfg)
+        out: List[int] = []
+        for j in range(n_t):
+            if visited[j]:
+                continue
+            if not _owns(veh.seg, float(ds.targets_ned[j, 0]), veh.is_last):
+                continue
+            if window_contains_world(region, ds.targets_ned[j]):
+                out.append(j)
+        return out
+
+    rec_t: List[float] = []
+    rec_ln: List[List[float]] = []
+    rec_pos: List[np.ndarray] = []
+    rec_mode: List[List[int]] = []
+    rec_dist: List[List[float]] = []
+    rec_vis: List[int] = []
+
+    max_return_err = 0.0
+    timed_out = False
+    t = 0.0
+    while True:
+        # --- 记录本拍状态 ---------------------------------------------------
+        rec_t.append(t)
+        rec_ln.append([float(v.leader.north) for v in vehicles])
+        rec_pos.append(np.stack([v.pos.copy() for v in vehicles]))
+        rec_mode.append([int(v.mode) for v in vehicles])
+        rec_dist.append([float(v.distance_m) for v in vehicles])
+        rec_vis.append(int(sum(visited)))
+
+        # --- 终止判据:全部车辆归位测线、走完、且无未観測的归属目标 -----------
+        if all(v.mode == MODE_SURVEY and v.leader.finished and not _observable(v, i)
+               for i, v in enumerate(vehicles)):
+            break
+        if t > cfg.max_mission_time_s + 1e-9:
+            timed_out = True
+            if verbose:
+                print(f"[adaptive] t={t:.1f}s 超过 max_mission_time_s,强制收尾")
+            break
+
+        # --- 推进一拍:对每台车按 mode 分派 -----------------------------------
+        for i, veh in enumerate(vehicles):
+            if veh.mode == MODE_SURVEY:
+                if not veh.leader.finished:
+                    # R13:航程取 Leader 自己的累计值之差,不用 speed*dt
+                    # (Leader.step 内部按折线段裁剪,最后一拍走的可能不足 speed*dt)。
+                    _d0 = veh.leader.distance_m
+                    veh.leader.step(dt)                       # 规范 2:推进测线
+                    veh.distance_m += veh.leader.distance_m - _d0
+                veh.pos = veh.leader.position.copy()
+                pool = _observable(veh, i)                    # 规范 3
+                if pool:
+                    veh.departure = veh.pos.copy()            # 规范 4:立即离线
+                    veh.mode = MODE_DESCEND
+                    veh.timer_s = cfg.mode_switch_time_s
+                    veh.n_excursions += 1
+
+            elif veh.mode in (MODE_DESCEND, MODE_ASCEND):
+                # 规范 5 / 7:原地计时。**不动位置、不动 leader** => 探査暂停
+                #
+                # ⚠ R14:只消耗**剩余量** `min(dt, timer_s)`,不要无条件减去整个 dt。
+                #   写成"先减整个 dt、再判 <=0"会有两个后果:
+                #   (a) mode_switch_time_s=0(spec 4.5 的"不罚"对照)时,timer 一开始
+                #       就是 0,却仍会先记 dt 再转态 => switch_time_total_s 变成
+                #       2*n_excursions*dt 而非 0,零容差断言数学上不可达;
+                #   (b) mode_switch_time_s 不被 dt 整除时,最后一拍会多记一截。
+                #   默认 100/0.5=200 恰好整除,把 (b) 盖住了 —— 是巧合,不是正确性。
+                #   按下面写法,switch_time_total_s **精确等于**
+                #   2 * n_excursions * mode_switch_time_s。
+                step_s = min(dt, veh.timer_s)
+                veh.timer_s -= step_s
+                veh.switch_time_s += step_s
+                if veh.timer_s <= 1e-12:
+                    veh.mode = (MODE_OBSERVE if veh.mode == MODE_DESCEND
+                               else MODE_RETURN)
+
+            elif veh.mode == MODE_OBSERVE:
+                # 规范 6:贪心链 —— 反复去当前位置最近的未観測目标
+                if veh.dwell_s > 0.0:
+                    veh.dwell_s -= dt
+                    if veh.dwell_s <= 0.0:
+                        visit_time[veh.target_idx] = t
+                        visit_by[veh.target_idx] = i
+                        visited[veh.target_idx] = True
+                        veh.target_idx = -1
+                    continue
+                if veh.target_idx < 0:
+                    pool = _observable(veh, i)
+                    if not pool:                              # 链走完
+                        veh.mode = MODE_ASCEND
+                        veh.timer_s = cfg.mode_switch_time_s
+                        continue
+                    veh.target_idx = min(
+                        pool, key=lambda j: float(np.hypot(
+                            *(ds.targets_ned[j] - veh.pos))))
+                goal = ds.targets_ned[veh.target_idx]
+                veh.pos, moved, arrived = _step_towards(
+                    veh.pos, goal, cfg.vehicle_speed_mps, dt)
+                veh.distance_m += moved
+                if arrived:
+                    veh.dwell_s = cfg.dwell_time_s
+
+            elif veh.mode == MODE_RETURN:
+                # 规范 8:回到当初的离开点才恢复测线
+                veh.pos, moved, arrived = _step_towards(
+                    veh.pos, veh.departure, cfg.vehicle_speed_mps, dt)
+                veh.distance_m += moved
+                if arrived:
+                    max_return_err = max(max_return_err, float(np.hypot(
+                        *(veh.pos - veh.departure))))
+                    veh.mode = MODE_SURVEY
+
+        t = round(t + dt, 9)
+
+    meta: Dict[str, Any] = {
+        "max_return_error_m": float(max_return_err),
+        "n_excursions_per_vehicle": [int(v.n_excursions) for v in vehicles],
+        "switch_time_per_vehicle_s": [float(v.switch_time_s) for v in vehicles],
+        "mode_switch_time_s": float(cfg.mode_switch_time_s),
+        "n_vehicles": int(n_v),
+        "timed_out": bool(timed_out),
+        "dt_s": float(dt),
+    }
+
+    return AdaptiveResult(
+        cfg=cfg,
+        t_s=np.asarray(rec_t, dtype=FLOAT),
+        leader_north_m=np.asarray(rec_ln, dtype=FLOAT),
+        vehicle_pos=np.asarray(rec_pos, dtype=FLOAT),
+        vehicle_mode=np.asarray(rec_mode, dtype=np.int32),
+        vehicle_distance_m=np.asarray(rec_dist, dtype=FLOAT),
+        visited_count=np.asarray(rec_vis, dtype=np.int32),
+        visit_time_s=visit_time, visit_by=visit_by,
+        waypoint_ids=np.asarray(ds.waypoint_id, dtype=np.int32),
+        n_excursions=int(sum(v.n_excursions for v in vehicles)),
+        switch_time_total_s=float(sum(v.switch_time_s for v in vehicles)),
+        meta=meta,
+    )
+
+
+# ======================================================================
+# 落盘 / 回读(结构照抄 `vrpsim/twophase.py`)
+# ======================================================================
+def save_adaptive_result(res: AdaptiveResult, npz_path: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(npz_path)), exist_ok=True)
+    np.savez(npz_path,
+             t_s=res.t_s, leader_north_m=res.leader_north_m,
+             vehicle_pos=res.vehicle_pos, vehicle_mode=res.vehicle_mode,
+             vehicle_distance_m=res.vehicle_distance_m,
+             visited_count=res.visited_count, visit_time_s=res.visit_time_s,
+             visit_by=res.visit_by, waypoint_ids=res.waypoint_ids,
+             n_excursions=np.array(res.n_excursions, dtype=np.int32),
+             switch_time_total_s=np.array(res.switch_time_total_s, dtype=FLOAT),
+             meta_json=np.array(json.dumps(res.meta, ensure_ascii=False)))
+
+
+def load_adaptive_result(npz_path: str) -> Dict[str, Any]:
+    with np.load(npz_path, allow_pickle=False) as d:
+        out = {k: d[k] for k in d.files if k != "meta_json"}
+        out["meta"] = json.loads(str(d["meta_json"]))
+    return out
