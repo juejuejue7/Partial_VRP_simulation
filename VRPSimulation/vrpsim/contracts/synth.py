@@ -123,7 +123,7 @@ SYNTH_SCENARIOS: Tuple[SynthScenarioSpec, ...] = (
     SynthScenarioSpec("S2", 1000.0, 100.0, 5, (500.0, 1000.0), (0.0, 100.0)),
     SynthScenarioSpec("S3", 500.0, 200.0, 5, (0.0, 500.0), (100.0, 200.0)),
     SynthScenarioSpec("S5a", 500.0, 100.0, 0, (0.0, 500.0), (0.0, 100.0),
-                      keep_clusters=("C1", "C4")),   # 11 点,North 跨度 335.6 m
+                      keep_clusters=("C1", "C2", "C5")),   # 11 点,3 簇,North 跨度 365.33 m = 全集跨度(裁决 R7)
     SynthScenarioSpec("S5b", 500.0, 100.0, 0, (0.0, 500.0), (0.0, 100.0),
                       keep_clusters=("C2", "C5")),   # 6 点,North 跨度 268.2 m
 )

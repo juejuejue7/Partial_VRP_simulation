@@ -108,7 +108,7 @@ def test_s2_s3_sample_only_the_newly_extended_region():
 
 
 def test_s5_keeps_whole_clusters_only():
-    assert spec_by_id("S5a").keep_clusters == ("C1", "C4")
+    assert spec_by_id("S5a").keep_clusters == ("C1", "C2", "C5")
     assert spec_by_id("S5b").keep_clusters == ("C2", "C5")
     assert spec_by_id("S0").keep_clusters is None
 
@@ -273,3 +273,91 @@ def test_cluster_centres_respect_margin(ds):
             # 中心是簇内点的均值,不严格等于采样时的中心,只断言落在采样区内
             assert 500.0 - 1e-6 <= c[0] <= 1000.0 + 1e-6
             assert 0.0 - 1e-6 <= c[1] <= 100.0 + 1e-6
+
+
+# ---------------- Task 3:世界构建 ----------------
+from vrpsim.synth import build_synth_world, select_kept_clusters
+
+
+def test_s5a_keeps_exactly_11_points_from_two_whole_clusters(ds):
+    sub = select_kept_clusters(ds, ("C1", "C2", "C5"))
+    assert sub.n == 11
+    assert set(int(w) for w in sub.waypoint_id) == (
+        set(MOTHRA_CLUSTERS["C1"]) | set(MOTHRA_CLUSTERS["C2"]) | set(MOTHRA_CLUSTERS["C5"]))
+    span = float(sub.targets_ned[:, 0].max() - sub.targets_ned[:, 0].min())
+    assert abs(span - 365.33) < 0.1     # = 全集跨度,100% 保留
+
+
+def test_s5b_keeps_exactly_6_points(ds):
+    sub = select_kept_clusters(ds, ("C2", "C5"))
+    assert sub.n == 6
+    span = float(sub.targets_ned[:, 0].max() - sub.targets_ned[:, 0].min())
+    assert abs(span - 268.17) < 0.1
+
+
+def test_s5_choice_maximises_north_span_among_whole_cluster_subsets(ds):
+    """S5a/S5b 的组合必须是"点数达标且 North 跨度最大"的那个,不是随手挑的。"""
+    import itertools
+    for target_n, chosen in ((11, ("C1", "C2", "C5")), (6, ("C2", "C5"))):
+        best_span, best = -1.0, None
+        for r in range(1, 6):
+            for combo in itertools.combinations(sorted(MOTHRA_CLUSTERS), r):
+                n = sum(len(MOTHRA_CLUSTERS[c]) for c in combo)
+                if n != target_n:
+                    continue
+                sub = select_kept_clusters(ds, combo)
+                span = float(sub.targets_ned[:, 0].max() - sub.targets_ned[:, 0].min())
+                if span > best_span:
+                    best_span, best = span, combo
+        assert best == chosen, f"n={target_n} 的最大跨度组合是 {best},而规格写的是 {chosen}"
+
+
+def test_real_targets_stay_bitwise_identical_in_every_scenario(ds):
+    """真实 22 点在所有补点场景里坐标逐位不变、id 保持 1..22。"""
+    for sid in ("S1", "S2", "S3"):
+        for seed in (0, 3):
+            mw = build_synth_world(spec_by_id(sid), seed)
+            assert np.array_equal(mw.dataset.targets_ned[:22], ds.targets_ned)
+            assert np.array_equal(mw.dataset.waypoint_id[:22], ds.waypoint_id)
+            assert mw.dataset.n == 44
+            assert list(mw.dataset.waypoint_id[22:]) == list(range(23, 45))
+
+
+def test_scenario_extents_and_lane_spacing(ds):
+    """lane_spacing 必须是声呐幅宽 100,不是场地 East 跨度(spec 3.7)。"""
+    for sid, (nx, ey) in (("S0", (500.0, 100.0)), ("S2", (1000.0, 100.0)),
+                          ("S3", (500.0, 200.0))):
+        mw = build_synth_world(spec_by_id(sid), 0)
+        assert (mw.world.x_max_m, mw.world.y_max_m) == (nx, ey)
+        assert mw.meta["window"]["lane_spacing_m"] == 100.0
+
+
+def test_s3_runtime_lane_count_is_two():
+    """S3(East=200)在运行时口径下必须是 2 車道 —— 这是该场景的全部意义。"""
+    from vrpsim.contracts.mission import MissionConfig
+    from vrpsim.windows import leader_track
+    mw = build_synth_world(spec_by_id("S3"), 0)
+    assert len(leader_track(mw.world, MissionConfig().window_width_m)) // 2 == 2
+    mw2 = build_synth_world(spec_by_id("S2"), 0)
+    assert len(leader_track(mw2.world, MissionConfig().window_width_m)) // 2 == 1
+
+
+def test_save_load_round_trip_is_bitwise(tmp_path):
+    from vrpsim.world import load_world, save_world
+    mw = build_synth_world(spec_by_id("S1"), 2)
+    p = str(tmp_path / "world.npz")
+    save_world(mw, p)
+    back = load_world(p)
+    assert np.array_equal(back.field, mw.field)
+    assert np.array_equal(back.dataset.targets_ned, mw.dataset.targets_ned)
+    assert np.array_equal(back.dataset.type_, mw.dataset.type_)
+
+
+def test_synthetic_attributes_drawn_from_real_empirical_ranges(ds):
+    mw = build_synth_world(spec_by_id("S1"), 0)
+    new = mw.dataset
+    assert set(np.unique(new.type_)) <= {"chimney", "mound"}
+    assert new.height_m.min() >= ds.height_m.min()
+    assert new.height_m.max() <= ds.height_m.max()
+    assert new.depth_D_m.min() >= ds.depth_D_m.min()
+    assert new.depth_D_m.max() <= ds.depth_D_m.max()
