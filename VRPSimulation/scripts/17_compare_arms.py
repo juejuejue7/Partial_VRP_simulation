@@ -43,7 +43,7 @@ import _bootstrap  # noqa: F401
 import argparse
 import io
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -162,6 +162,42 @@ def lawnmower_cross_method_metrics(res_lm) -> Dict[str, Any]:
 
 
 # ======================================================================
+# ② 稼働率脚注 —— 第 4 类独有的"模式切换"态没有 MetricSpec(R19 裁决)
+# ======================================================================
+# ⚠ 不给 `duty_switch_frac` 加契约条目:`applies_to=(SCENARIO_ADAPTIVE,)` 会被
+#   `report.metrics_visible_for` 的子集判定(`set(scenarios) <= set(applies_to)`)
+#   挡在四架構表外(四臂要求全部 4 个都在 applies_to 里,仍然不显示);
+#   `applies_to=ALL_ARMS` 又会让它多出现在**三方法表**里,动到 ①②③ 已发布的
+#   数字。故不碰 `contracts/metrics.py`,改在脚本侧紧跟着 ② 稼働率的表格后面
+#   补一行脚注,数值全部从 `summary()` 的 `duty_switch_frac` / `n_excursions` /
+#   `switch_time_total_s` / `mode_switch_time_s` 现算,不写死。
+#   ⚠ 没有把它做成 `print_metric_table` 内部"卡在 ② 后面"的真正插入 ——
+#   那需要复制它的私有分块/列宽渲染逻辑,等于制造第二份会漂移的拷贝
+#   (与本轮③号问题同一类风险)。改为紧跟在**整张表**之后打印,并在文字里
+#   点名"② 稼働率",效果等价,不新增维护面。
+def adaptive_duty_switch_footnote(rows: List[Dict[str, Any]]) -> Optional[str]:
+    adap = [r for r in rows if r["scenario"] == SCENARIO_ADAPTIVE]
+    if not adap:
+        return None
+    lines = [
+        "⚠ 同質自適応 的「移動 + 定点観測 + 待機」不足 100% —— 差额是**模式切换**"
+        "(声呐层 ⟷ 相机层 的下潜/上浮),另外三类架构没有这个状态,故不在跨方法表内:"
+    ]
+    for r in adap:
+        m = r["metrics"]
+        n_veh = int(m.get("n_vehicles", 1))
+        n_exc = int(m["n_excursions"])
+        mst = float(m["mode_switch_time_s"])
+        stt = float(m["switch_time_total_s"])
+        tail = f",{n_veh} 台并行" if n_veh > 1 else ""
+        lines.append(f"      {r['_label']}  切換 {m['duty_switch_frac']:.1%}   "
+                     f"({n_exc} 次绕路 × 2 次切换 × {mst:.1f} s = {stt:.1f} s{tail})")
+    lines.append("  这是第 4 类**最大的一笔开销**,不写出来会让稼働率一栏被读成"
+                 "「它几乎不闲着所以很高效」。")
+    return "\n".join(lines)
+
+
+# ======================================================================
 # 报告
 # ======================================================================
 def write_report(rows: List[Dict[str, Any]], path: str, args: argparse.Namespace
@@ -198,6 +234,9 @@ def write_report(rows: List[Dict[str, Any]], path: str, args: argparse.Namespace
     print("```", file=buf)
     print_metric_table(rows, fh=buf, scenarios=ALL_ARMS)
     print("```\n", file=buf)
+    note = adaptive_duty_switch_footnote(rows)
+    if note:
+        print(note + "\n", file=buf)
 
     print("## 指标定义(仅列本表用到的、四架構都适用的)\n", file=buf)
     specs = metrics_visible_for(ALL_ARMS)
@@ -325,6 +364,10 @@ def main() -> None:
     # ---------- 汇总 ----------
     print(f"\n[汇总] 五臂对比(只列 {len(rows)} 个腕都适用的指标)")
     print_metric_table(rows, scenarios=ALL_ARMS)
+    note = adaptive_duty_switch_footnote(rows)
+    if note:
+        print()
+        print(note)
 
     bad = [r for r in rows if r["metrics"]["coverage"] < 1.0]
     if bad:
