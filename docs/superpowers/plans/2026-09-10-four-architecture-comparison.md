@@ -1271,7 +1271,7 @@ git commit -m "feat(D25): 16_build_synth_scenarios.py — 构建 18 个合成场
 - Consumes: `MissionConfig`
 - Produces:
   - `AdaptiveConfig(base: MissionConfig, n_vehicles: int = 1, mode_switch_time_s: float = 100.0)`
-  - property 代理:`sim`、`vehicle_speed_mps`、`dwell_time_s`、`dt_s`、`max_mission_time_s`、`window_look_back_m`、`window_width_m`、`arrive_tol_m`
+  - property 代理:`sim`、`vehicle_speed_mps`、`dwell_time_s`、`dt_s`、`max_mission_time_s`、`window_look_back_m`、`window_width_m`、**`arrive_radius_m`**(注意:`MissionConfig` 里就叫这个,不叫 `arrive_tol_m`)
   - 模式常量 `MODE_SURVEY=0`、`MODE_DESCEND=1`、`MODE_OBSERVE=2`、`MODE_ASCEND=3`、`MODE_RETURN=4`
 
 - [ ] **Step 1: 写失败测试**
@@ -1474,8 +1474,11 @@ class AdaptiveConfig:
         return self.base.max_mission_time_s
 
     @property
-    def arrive_tol_m(self) -> float:
-        return self.base.arrive_tol_m
+    def arrive_radius_m(self) -> float:
+        """到达容差。⚠ `MissionConfig` 里的真名是 `arrive_radius_m`(**不是** arrive_tol_m),
+        默认 **0.0** —— `agents.py` 判到达用 `dist <= max(arrive_radius_m, 1e-9)`,
+        即默认要求精确到达。"""
+        return self.base.arrive_radius_m
 
     @property
     def window_look_back_m(self) -> float:
@@ -1492,9 +1495,10 @@ class AdaptiveConfig:
         return 2.0 * self.mode_switch_time_s
 ```
 
-⚠ 实现前先确认 `MissionConfig` 确有 `arrive_tol_m` 与 `window_look_back_m` 字段
-(`grep -n "arrive_tol_m\|window_look_back_m" vrpsim/contracts/mission.py`);
-若字段名不同,按实际名字改 property 体,**不要**在 `AdaptiveConfig` 里新增字段。
+⚠ 字段名已由控制器核实(裁决 R12):`MissionConfig` 有 `window_look_back_m`(100.0)、
+`window_width_m`(100.0)、`follower_speed_mps`(0.5)、`dwell_time_s`(10.0)、`dt_s`(0.5)、
+`max_mission_time_s`(3600.0)、`sim`;到达容差的真名是 **`arrive_radius_m`(默认 0.0)**,
+**不是** `arrive_tol_m`。**不要**在 `AdaptiveConfig` 里新增任何字段。
 
 - [ ] **Step 4: 跑测试,确认通过**
 
@@ -1646,9 +1650,13 @@ def test_survey_is_paused_during_excursion(mw):
 
 
 def test_returns_to_the_departure_point(mw):
-    """MODE_RETURN 结束那一拍的位置必须回到离开点(容差 = arrive_tol)。"""
+    """MODE_RETURN 结束那一拍的位置必须回到离开点。
+
+    ⚠ `arrive_radius_m` 默认 0.0,而 `_step_towards` 在一步内可达时直接
+    `return goal.copy()` ⇒ 位置**精确等于**离开点,`max_return_error_m` 应恰为 0.0。
+    这条断言因此是"精确返回",不是"近似返回"。"""
     res = run_adaptive(AdaptiveConfig(base=MissionConfig(**FAST)), mw)
-    assert res.meta["max_return_error_m"] <= res.cfg.arrive_tol_m + 1e-9
+    assert res.meta["max_return_error_m"] <= res.cfg.arrive_radius_m + 1e-9
 
 
 def test_switch_cost_does_not_enter_distance(mw):
