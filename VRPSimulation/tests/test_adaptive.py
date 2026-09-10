@@ -208,3 +208,33 @@ def test_per_vehicle_distance_is_recorded_for_all_three(mw):
     res = run_adaptive(cfg, mw)
     assert res.per_vehicle_distance_m.shape == (3,)
     assert np.all(res.per_vehicle_distance_m > 0.0)
+
+
+def test_each_vehicle_surveys_only_its_own_north_segment(mw):
+    """每台的测线必须**只在自己段内**,不是共享一条全场测线(R17)。
+
+    ⚠ 这条是 Task 7 的**判别性**测试。原有的 4 条 N 台测试都测不出区别:
+    一个"弱实现"(全部车共享全场测线、仅靠 `_owns` 谓词分工)能让那 4 条
+    全部通过 —— 归属正确性只靠谓词就成立,与测线飞多长无关;而"三台比单台快"
+    在 East=100=window_width 的退化单车道场景里,即使每台都飞满 500 m,
+    只要各自只对本段目标绕路也会成立。
+
+    判别量是**每台测线的 North 跨度**:真分段 = 全场/n,弱实现 = 全场。
+    """
+    n = 3
+    res = run_adaptive(AdaptiveConfig(base=MissionConfig(**FAST), n_vehicles=n), mw)
+    segs = north_segments(mw.world.x_max_m, n)
+    expected_span = mw.world.x_max_m / n
+    for i in range(n):
+        ln = res.leader_north_m[:, i]
+        lo, hi = segs[i]
+        # 测线不得越出自己段
+        assert ln.min() >= lo - 1e-6, f"车{i} 测线南越界:{ln.min():.2f} < {lo:.2f}"
+        assert ln.max() <= hi + 1e-6, f"车{i} 测线北越界:{ln.max():.2f} > {hi:.2f}"
+        # 且必须真的飞满自己那一段(否则是没走完,不是分段)
+        assert abs((ln.max() - ln.min()) - expected_span) < 1.0, (
+            f"车{i} 测线跨度 {ln.max() - ln.min():.2f} m,应约为全场/{n} = "
+            f"{expected_span:.2f} m。若为 {mw.world.x_max_m:.0f} 则是共享全场测线的弱实现")
+    # 起点也要偏移到各自段的南端
+    assert abs(res.leader_north_m[0, 1] - segs[1][0]) < 1e-6
+    assert abs(res.leader_north_m[0, 2] - segs[2][0]) < 1e-6
