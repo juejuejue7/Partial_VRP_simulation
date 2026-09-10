@@ -189,7 +189,15 @@ def adaptive_duty_switch_footnote(rows: List[Dict[str, Any]]) -> Optional[str]:
         n_exc = int(m["n_excursions"])
         mst = float(m["mode_switch_time_s"])
         stt = float(m["switch_time_total_s"])
-        tail = f",{n_veh} 台并行" if n_veh > 1 else ""
+        tail = ""
+        if n_veh > 1:
+            # ⚠ n>1 时 `switch_time_total_s` 是**全队合计**、不是挂钟时长 ——
+            #   它可以超过 `t_finish_s`(多台并行切换,时间线上是重叠的)。
+            #   不点破这一点,读者会把它当矛盾:R19 复审点名要求补这句。
+            tf = float(m.get("t_finish_s", float("nan")))
+            over_note = (f";{stt:.1f} s > t_finish_s = {tf:.1f} s 属正常"
+                        if np.isfinite(tf) and stt > tf else "")
+            tail = f",{n_veh} 台合计,非挂钟时长{over_note}"
         lines.append(f"      {r['_label']}  切換 {m['duty_switch_frac']:.1%}   "
                      f"({n_exc} 次绕路 × 2 次切换 × {mst:.1f} s = {stt:.1f} s{tail})")
     lines.append("  这是第 4 类**最大的一笔开销**,不写出来会让稼働率一栏被读成"
