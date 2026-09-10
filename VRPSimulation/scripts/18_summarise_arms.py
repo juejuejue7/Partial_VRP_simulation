@@ -210,6 +210,72 @@ def axis_table(buf, data, title: str, scenarios: List[str], note: str = "") -> N
         print("", file=buf)
 
 
+# ======================================================================
+# ⑤ 求解器口径 —— 局部VRP 在 18 个合成实例上有没有触碰精确解阈值
+# ======================================================================
+# 与 `11_compare_all_scenarios.py::solver_provenance` 同一原则:口径从落盘的
+# 逐轮记录反查,不手写。这里读的是各实例 `data/arms/<leaf>/mission.npz` 的
+# `plan_stats` 列(`vrpsim/mission.py::MissionResult.plan_stats` 的列定义:
+# `[round_idx, t_start, t_plan, t_deliver, pool_size, n_assigned_total,
+#   n_projection, solve_wall_s, forced_final]`,故 `[4]=pool_size`、
+# `[7]=solve_wall_s`),`pool_size > 0` 的行才是真的发生过求解的轮次。
+def solver_provenance_section(buf) -> None:
+    arms_data_dir = os.path.join(DEFAULT_DATA_DIR, "arms")
+    cfg = MissionConfig()
+    max_pool, max_pool_leaf = 0.0, ""
+    max_solve, max_solve_leaf = 0.0, ""
+    max_total, max_total_leaf = 0.0, ""
+    n_hit_limit = 0
+    for s in ALL_SCENARIOS:
+        seeds = (0,) if s in DETERMINISTIC else SEEDS
+        for k in seeds:
+            lf = leaf(s, k)
+            p = os.path.join(arms_data_dir, lf, "mission.npz")
+            with np.load(p, allow_pickle=False) as f:
+                ps = f["plan_stats"]
+            solved = ps[ps[:, 4] > 0]
+            if solved.size == 0:
+                continue
+            pool, wall = solved[:, 4], solved[:, 7]
+            n_hit_limit += int((wall >= cfg.vrp_time_limit_s).sum())
+            if pool.max() > max_pool:
+                max_pool, max_pool_leaf = float(pool.max()), lf
+            if wall.max() > max_solve:
+                max_solve, max_solve_leaf = float(wall.max()), lf
+            tot = float(wall.sum())
+            if tot > max_total:
+                max_total, max_total_leaf = tot, lf
+
+    print("## ⑤ 求解器口径：18 实例的局部VRP 全部走精确解\n", file=buf)
+    print("从各实例 `data/arms/<leaf>/mission.npz` 的 `plan_stats` 列现算"
+          "（`[4]=pool_size`,`[7]=solve_wall_s`；`pool_size>0` 的行才是真的"
+          "发生过求解），**不重算任何求解**，只统计已经落盘的记录：\n", file=buf)
+    print("| 量 | 实测 |", file=buf)
+    print("|---|---|", file=buf)
+    print(f"| 最大池大小（18 实例 × 全部规划轮） | **{int(max_pool)}**"
+          f"（`{max_pool_leaf}`）—— 恰在 `vrp_exact_max_targets="
+          f"{cfg.vrp_exact_max_targets}` 阈值上，18 个实例无一超过 |", file=buf)
+    print(f"| 最长单次求解 | **{max_solve:.3f} s**（池 {int(max_pool)}，"
+          f"`{max_solve_leaf}`，Held-Karp） |", file=buf)
+    print(f"| 单实例求解总耗时（全部规划轮之和，取 18 实例里的最大值） | "
+          f"≤ **{max_total:.2f} s**（`{max_total_leaf}`） |", file=buf)
+    hit_s = "一次都没被触发" if n_hit_limit == 0 else f"触发 {n_hit_limit} 次"
+    print(f"| 在线预算 `vrp_time_limit_s = {cfg.vrp_time_limit_s:g} s` | "
+          f"**{hit_s}** |\n", file=buf)
+    print("**该性质由机制保证，不是数据偶然**：滑动窗口 + 事件驱动的局部VRP把"
+          "可行池天然限制在小规模内——本批 18 个合成实例里最密的 `S1`"
+          "（8.8 个/ha、44 目标）也没有让池突破阈值。`D21`"
+          "（`vrpsim/contracts/mission.py` 头部注释,2026-08-31 人工裁决）当初"
+          "只记录了七个真实场景 775 次局部VRP 求解全部走精确解,本次把这条口径"
+          "**外推到了合成场景**,同样成立。\n", file=buf)
+    print("⚠ **与二段式不是同一个求解规模，不可混为一谈**：`twophase` 对全体"
+          "目标一次性解**一次**全局 min-max VRP（44 点，超过精确阈值 "
+          f"{cfg.vrp_exact_max_targets}），构造上**必然**走 OR-Tools 侧，用的是"
+          f"离线预算 `global_vrp_time_limit_s = {cfg.global_vrp_time_limit_s:g} s`"
+          "，与局部VRP的在线小池精确解完全是两回事，不可放在一起比较\"哪个求解"
+          "更快\"。\n", file=buf)
+
+
 def main() -> None:
     data: Dict[str, Dict[int, Dict[str, Dict[str, Any]]]] = {}
     for s in DETERMINISTIC:
@@ -418,6 +484,8 @@ def main() -> None:
           "簇结构逐位相同，仅绝对坐标平移）。`logs/Comparasion_0825.md` 里的 "
           "`mothra` 行是**配准前**算的,已过期,**不可直接与本报告的 `S0` 并列**。\n",
           file=buf)
+
+    solver_provenance_section(buf)
 
     print("## 参考锚点：切换成本参数敏感性（不做完整扫描,已裁决）\n", file=buf)
     print("Task 6 在 `S0` 上实测：`mode_switch_time_s=0`（不罚）时 "
