@@ -263,6 +263,12 @@ def plot_one(leaf: str) -> dict:
     scen_dir = _resolve_scenario_dir(leaf)
     mw = load_world(os.path.join(scen_dir, "world.npz"))
     metrics = _read_metrics(leaf)
+    # ⚠ Leader 测线用 `leader_track` **重建**,而非读 npz 里的逐拍
+    #   `leader_north_m/east_m`。本批实例全部 100% 覆盖、Leader 走完整条测线
+    #   ⇒ 两者逐点重合,图上无差别。但**若将来画一个超时未终止的 run**,
+    #   重建线会画出**完整的计划测线**,而实际 Leader 只走到一半 ——
+    #   那时必须改读 npz 的逐拍位置,否则图会撒谎。(npz 里确实有
+    #   leader_north_m / leader_east_m / leader_psi / leader_holding。)
     track = leader_track(mw.world, MissionConfig().window_width_m)
 
     aspect = mw.world.x_max_m / mw.world.y_max_m       # North/East,竖长比
