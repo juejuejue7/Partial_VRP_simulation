@@ -194,6 +194,7 @@ def axis_table(buf, data, title: str, scenarios: List[str], note: str = "") -> N
     print(f"\n### {title}\n", file=buf)
     if note:
         print(note + "\n", file=buf)
+    has_deterministic = any(s in DETERMINISTIC for s in scenarios)
     for key, unit, fmt in (("t_per_target_s", "s/目标", "{:.1f}"),
                            ("t_complete_s", "s", "{:.0f}")):
         print(f"**{key}** [{unit}]\n", file=buf)
@@ -202,6 +203,10 @@ def axis_table(buf, data, title: str, scenarios: List[str], note: str = "") -> N
         for s in scenarios:
             cells = [fmt_cell(data, s, a, key, fmt) for a in ARM_ORDER]
             print(f"| `{s}` | " + " | ".join(cells) + " |", file=buf)
+        if has_deterministic:
+            print("\n⚠ 无 `±` 的单元格 = 确定性单实例（`S0`/`S5a`/`S5b`，各 1 个 "
+                  "seed），**不存在 std，并非遗漏**；带 `±` 的为 5 个 seed 的均值 "
+                  "± 样本标准差（`ddof=1`，同 D20 口径）。", file=buf)
         print("", file=buf)
 
 
@@ -338,6 +343,9 @@ def main() -> None:
             nexc = fmt_cell(data, s, arm, "n_excursions", "{:.1f}")
             stt = fmt_cell(data, s, arm, "switch_time_total_s", "{:.1f}")
             print(f"| `{s}` | {ARM_LABEL[arm]} | {frac} | {nexc} | {stt} |", file=buf)
+    print("\n⚠ 无 `±` 的行 = 确定性单实例（`S0`/`S5a`/`S5b`），**不存在 std，并非"
+          "遗漏**；带 `±` 的行为 5 个 seed 的均值 ± 样本标准差（`ddof=1`，同 D20 "
+          "口径）。", file=buf)
     print("\n⚠ `n=3` 时 `switch_time_total_s` 是**全队合计**，不是挂钟时长——"
           "可能超过 `t_complete_s`。已实测的一个例子（S0,seed 0）：\n", file=buf)
     s0 = data["S0"][0]
@@ -350,13 +358,16 @@ def main() -> None:
               + ("（3 台并行切换，时间线上重叠，属正常）" if stt3 > tf else "")
               + "。\n", file=buf)
 
-    print("### ② 贪心链长度 —— 派发简报断言「恒为 1」，本批数据不完全支持\n",
+    print("### ② 贪心链长度几乎恒为 1 —— 摊薄效应存在但可忽略（裁决 R21）\n",
           file=buf)
-    print("验证：`n_excursions` 是否恒等于 `n_targets`（若恒等 ⇒ 每个目标各自触发"
-          "一次独立绕路，无链式摊薄；切换成本按 `2 × 目标数 × mode_switch_time_s` "
-          "线性增长）：\n", file=buf)
-    real_mothra = []      # S0/S5a/S5b —— 22/11/6 点全部取自真实 Mothra,无合成新点
-    synth_aug = []        # S1/S2/S3  —— 补了 5 个新簇(22 个合成点)
+    print("验证：`n_excursions` 是否恒等于 `n_targets`（`链长 = n_targets / "
+          "n_excursions`；恒为 1 ⇒ 每个目标各自触发一次独立绕路，无链式摊薄）：\n",
+          file=buf)
+    print("⚠ 派发简报最初断言「链长恒为 1」，那是**只看 `S0` 一个场景外推**得出的，"
+          "过强。按下面 18 实例的实测数据已用 R21 更正为「几乎恒为 1」。\n", file=buf)
+    real_mothra: List[float] = []   # S0/S5a/S5b —— 22/11/6 点全部取自真实 Mothra,无合成新点
+    synth_aug: List[float] = []     # S1/S2/S3  —— 补了 5 个新簇(22 个合成点)
+    mismatch_lines: List[str] = []
     for s in ALL_SCENARIOS:
         seeds = (0,) if s in DETERMINISTIC else SEEDS
         bucket = real_mothra if s in DETERMINISTIC else synth_aug
@@ -366,19 +377,36 @@ def main() -> None:
                 nexc = data[s][k][arm].get("n_excursions")
                 if nexc is None:
                     continue
-                ok = int(nexc) == n_t
-                bucket.append(ok)
-                if not ok:
-                    print(f"  - `{leaf(s, k)}`/`{arm}`: n_excursions={int(nexc)} "
-                          f"!= n_targets={n_t}", file=buf)
-    n_bad_real = sum(1 for x in real_mothra if not x)
-    n_bad_synth = sum(1 for x in synth_aug if not x)
-    print(f"\n⚠ **未逐位成立**：真实 Mothra 点集场景（`S0`/`S5a`/`S5b`，无合成新点）"
-          f"{len(real_mothra)} 组中 {n_bad_real} 组不等；补了合成新簇的场景"
-          f"（`S1`/`S2`/`S3`）{len(synth_aug)} 组中 {n_bad_synth} 组不等"
-          f"（{100 * n_bad_synth / len(synth_aug):.0f}%）。**如实报告，未做任何"
-          "修正**——是否属于「链式摊薄」、是否与新增点的散布 sigma 让个别点对挤进"
-          "同一次下潜/上浮窗口有关，本脚本不作因果判断，留待人工裁决。\n", file=buf)
+                bucket.append(n_t / int(nexc))
+                if int(nexc) != n_t:
+                    mismatch_lines.append(
+                        f"  - `{leaf(s, k)}`/`{arm}`: n_excursions={int(nexc)} "
+                        f"!= n_targets={n_t}（链长 {n_t / int(nexc):.4f}）")
+    n_eq_real = sum(1 for c in real_mothra if c == 1.0)
+    n_eq_synth = sum(1 for c in synth_aug if c == 1.0)
+    max_chain = max(real_mothra + synth_aug)
+    max_err_pct = 100 * (max_chain - 1.0)
+    print("| 场景分组 | 链长恒为 1 的组数 | 目标数 | 链长均值 | 链长最大值 |",
+          file=buf)
+    print("|---|---|---|---|---|", file=buf)
+    print(f"| 真实 Mothra 点（`S0`/`S5a`/`S5b`） | {n_eq_real}/{len(real_mothra)} "
+          f"全部 | 22 / 11 / 6 | {np.mean(real_mothra):.4f} | "
+          f"{max(real_mothra):.4f} |", file=buf)
+    print(f"| 含合成补点（`S1`/`S2`/`S3`） | {n_eq_synth}/{len(synth_aug)} | 44 | "
+          f"{np.mean(synth_aug):.4f} | {max(synth_aug):.4f} |\n", file=buf)
+    print(f"⚠ 幅度很小：最大偏离是 `n_targets=44 → n_excursions=41`"
+          f"（链长 {max_chain:.4f}），**从未观察到反向**（`n_excursions > "
+          "n_targets` 一次也没出现）。真实 Mothra 点集场景（无合成新点）"
+          "6/6 全部恒为 1,链长偏离只出现在补了合成新簇的场景。\n", file=buf)
+    print("**结论收敛为**：定性结论不变——没有有意义的摊薄，切换成本"
+          "`≈ 2 × 目标数 × mode_switch_time_s`（按**目标数**而非簇数增长），"
+          f"用 `n_targets` 代替 `n_excursions` 的最大高估误差 "
+          f"< {max_err_pct:.1f}%。逐组明细：\n", file=buf)
+    for line in mismatch_lines:
+        print(line, file=buf)
+    print("\n是否属于严格意义的「链式摊薄」、是否与新增点的散布 sigma 让个别点对"
+          "挤进同一次下潜/上浮窗口有关，本脚本不作因果判断，留待人工裁决。\n",
+          file=buf)
 
     print("### ③ 簇数是派生统计量（裁决 R11）\n", file=buf)
     print("见上文「⓪ 场景画像」后的簇数小节：均值 10.06–10.12,80–84% 的 seed "

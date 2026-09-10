@@ -1,4 +1,4 @@
-# 18 実例(6 场景 × seed)x 5 臂 対比総合（2026-09-10）
+# 18 実例(6 场景 × seed)x 5 臂 対比総合（2026-09-11）
 
 被比较的五臂（`17_compare_arms.py` 头部注释的编成表）：
 
@@ -68,6 +68,8 @@
 | `S0` | 49.8 | 94.3 | 279.4 | 348.5 | 169.6 |
 | `S1` | 32.6 ± 0.9 | 53.8 ± 1.0 | 142.6 ± 0.5 | 314.1 ± 15.0 | 133.4 ± 16.5 |
 
+⚠ 无 `±` 的单元格 = 确定性单实例（`S0`/`S5a`/`S5b`，各 1 个 seed），**不存在 std，并非遗漏**；带 `±` 的为 5 个 seed 的均值 ± 样本标准差（`ddof=1`，同 D20 口径）。
+
 **t_complete_s** [s]
 
 | 场景 | 局部VRP(提案) | 二段式全局VRP | lawnmower | 同質自適応(n=1) | 同質自適応(n=3) |
@@ -76,6 +78,8 @@
 | `S5a` | 1051 | 1910 | 6106 | 4388 | 2013 |
 | `S0` | 1096 | 2075 | 6146 | 7667 | 3732 |
 | `S1` | 1435 ± 38 | 2366 ± 44 | 6274 ± 22 | 13821 ± 662 | 5870 ± 727 |
+
+⚠ 无 `±` 的单元格 = 确定性单实例（`S0`/`S5a`/`S5b`，各 1 个 seed），**不存在 std，并非遗漏**；带 `±` 的为 5 个 seed 的均值 ± 样本标准差（`ddof=1`，同 D20 口径）。
 
 **观察 A（密度轴上 `adaptive_n3` 相对 `vrp` 的劣势倍数，`t_per_target_s` 之比,越接近 1 越好）：**
 
@@ -102,12 +106,16 @@
 | `S0` | 49.8 | 94.3 | 279.4 | 348.5 | 169.6 |
 | `S2` | 53.9 ± 2.0 | 97.1 ± 1.7 | 278.5 ± 0.6 | 329.6 ± 9.3 | 146.3 ± 14.5 |
 
+⚠ 无 `±` 的单元格 = 确定性单实例（`S0`/`S5a`/`S5b`，各 1 个 seed），**不存在 std，并非遗漏**；带 `±` 的为 5 个 seed 的均值 ± 样本标准差（`ddof=1`，同 D20 口径）。
+
 **t_complete_s** [s]
 
 | 场景 | 局部VRP(提案) | 二段式全局VRP | lawnmower | 同質自適応(n=1) | 同質自適応(n=3) |
 |---|---|---|---|---|---|
 | `S0` | 1096 | 2075 | 6146 | 7667 | 3732 |
 | `S2` | 2372 ± 89 | 4274 ± 74 | 12256 ± 25 | 14502 ± 408 | 6438 ± 636 |
+
+⚠ 无 `±` 的单元格 = 确定性单实例（`S0`/`S5a`/`S5b`，各 1 个 seed），**不存在 std，并非遗漏**；带 `±` 的为 5 个 seed 的均值 ± 样本标准差（`ddof=1`，同 D20 口径）。
 
 
 ### 形状/車道数轴（关键对照）：S2 vs S3
@@ -150,34 +158,47 @@
 | `S3` | 同質自適応(n=1) | 58.4% ± 1.1% | 42.8 ± 1.3 | 8560.0 ± 260.8 |
 | `S3` | 同質自適応(n=3) | 50.0% ± 4.9% | 43.0 ± 1.0 | 8600.0 ± 200.0 |
 
+⚠ 无 `±` 的行 = 确定性单实例（`S0`/`S5a`/`S5b`），**不存在 std，并非遗漏**；带 `±` 的行为 5 个 seed 的均值 ± 样本标准差（`ddof=1`，同 D20 口径）。
+
 ⚠ `n=3` 时 `switch_time_total_s` 是**全队合计**，不是挂钟时长——可能超过 `t_complete_s`。已实测的一个例子（S0,seed 0）：
 
 `S0` `adaptive_n3`：`switch_time_total_s` = 4400.0 s > `t_complete_s` = 3731.5 s（3 台并行切换，时间线上重叠，属正常）。
 
-### ② 贪心链长度 —— 派发简报断言「恒为 1」，本批数据不完全支持
+### ② 贪心链长度几乎恒为 1 —— 摊薄效应存在但可忽略（裁决 R21）
 
-验证：`n_excursions` 是否恒等于 `n_targets`（若恒等 ⇒ 每个目标各自触发一次独立绕路，无链式摊薄；切换成本按 `2 × 目标数 × mode_switch_time_s` 线性增长）：
+验证：`n_excursions` 是否恒等于 `n_targets`（`链长 = n_targets / n_excursions`；恒为 1 ⇒ 每个目标各自触发一次独立绕路，无链式摊薄）：
 
-  - `S1_seed1`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S1_seed2`/`adaptive_n1`: n_excursions=42 != n_targets=44
-  - `S1_seed2`/`adaptive_n3`: n_excursions=42 != n_targets=44
-  - `S1_seed3`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S1_seed4`/`adaptive_n1`: n_excursions=42 != n_targets=44
-  - `S1_seed4`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S2_seed0`/`adaptive_n1`: n_excursions=43 != n_targets=44
-  - `S2_seed1`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S2_seed2`/`adaptive_n1`: n_excursions=43 != n_targets=44
-  - `S2_seed2`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S2_seed4`/`adaptive_n1`: n_excursions=41 != n_targets=44
-  - `S2_seed4`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S3_seed0`/`adaptive_n1`: n_excursions=43 != n_targets=44
-  - `S3_seed0`/`adaptive_n3`: n_excursions=43 != n_targets=44
-  - `S3_seed2`/`adaptive_n1`: n_excursions=42 != n_targets=44
-  - `S3_seed2`/`adaptive_n3`: n_excursions=42 != n_targets=44
-  - `S3_seed4`/`adaptive_n1`: n_excursions=41 != n_targets=44
-  - `S3_seed4`/`adaptive_n3`: n_excursions=42 != n_targets=44
+⚠ 派发简报最初断言「链长恒为 1」，那是**只看 `S0` 一个场景外推**得出的，过强。按下面 18 实例的实测数据已用 R21 更正为「几乎恒为 1」。
 
-⚠ **未逐位成立**：真实 Mothra 点集场景（`S0`/`S5a`/`S5b`，无合成新点）6 组中 0 组不等；补了合成新簇的场景（`S1`/`S2`/`S3`）30 组中 18 组不等（60%）。**如实报告，未做任何修正**——是否属于「链式摊薄」、是否与新增点的散布 sigma 让个别点对挤进同一次下潜/上浮窗口有关，本脚本不作因果判断，留待人工裁决。
+| 场景分组 | 链长恒为 1 的组数 | 目标数 | 链长均值 | 链长最大值 |
+|---|---|---|---|---|
+| 真实 Mothra 点（`S0`/`S5a`/`S5b`） | 6/6 全部 | 22 / 11 / 6 | 1.0000 | 1.0000 |
+| 含合成补点（`S1`/`S2`/`S3`） | 12/30 | 44 | 1.0222 | 1.0732 |
+
+⚠ 幅度很小：最大偏离是 `n_targets=44 → n_excursions=41`（链长 1.0732），**从未观察到反向**（`n_excursions > n_targets` 一次也没出现）。真实 Mothra 点集场景（无合成新点）6/6 全部恒为 1,链长偏离只出现在补了合成新簇的场景。
+
+**结论收敛为**：定性结论不变——没有有意义的摊薄，切换成本`≈ 2 × 目标数 × mode_switch_time_s`（按**目标数**而非簇数增长），用 `n_targets` 代替 `n_excursions` 的最大高估误差 < 7.3%。逐组明细：
+
+  - `S1_seed1`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S1_seed2`/`adaptive_n1`: n_excursions=42 != n_targets=44（链长 1.0476）
+  - `S1_seed2`/`adaptive_n3`: n_excursions=42 != n_targets=44（链长 1.0476）
+  - `S1_seed3`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S1_seed4`/`adaptive_n1`: n_excursions=42 != n_targets=44（链长 1.0476）
+  - `S1_seed4`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S2_seed0`/`adaptive_n1`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S2_seed1`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S2_seed2`/`adaptive_n1`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S2_seed2`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S2_seed4`/`adaptive_n1`: n_excursions=41 != n_targets=44（链长 1.0732）
+  - `S2_seed4`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S3_seed0`/`adaptive_n1`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S3_seed0`/`adaptive_n3`: n_excursions=43 != n_targets=44（链长 1.0233）
+  - `S3_seed2`/`adaptive_n1`: n_excursions=42 != n_targets=44（链长 1.0476）
+  - `S3_seed2`/`adaptive_n3`: n_excursions=42 != n_targets=44（链长 1.0476）
+  - `S3_seed4`/`adaptive_n1`: n_excursions=41 != n_targets=44（链长 1.0732）
+  - `S3_seed4`/`adaptive_n3`: n_excursions=42 != n_targets=44（链长 1.0476）
+
+是否属于严格意义的「链式摊薄」、是否与新增点的散布 sigma 让个别点对挤进同一次下潜/上浮窗口有关，本脚本不作因果判断，留待人工裁决。
 
 ### ③ 簇数是派生统计量（裁决 R11）
 
