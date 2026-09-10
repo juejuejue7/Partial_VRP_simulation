@@ -25,7 +25,7 @@ def test_config_does_not_redeclare_any_mission_config_field():
 
 
 def test_kinematics_are_proxied_from_base():
-    base = MissionConfig(follower_speed_mps=0.7, dwell_time_s=42.0)
+    base = MissionConfig(leader_speed_mps=0.7, follower_speed_mps=0.7, dwell_time_s=42.0)
     c = AdaptiveConfig(base=base)
     assert c.vehicle_speed_mps == 0.7
     assert c.dwell_time_s == 42.0
@@ -48,3 +48,19 @@ def test_zero_switch_cost_is_allowed_for_sensitivity():
 def test_mode_constants_are_distinct():
     modes = (MODE_SURVEY, MODE_DESCEND, MODE_OBSERVE, MODE_ASCEND, MODE_RETURN)
     assert len(set(modes)) == 5
+
+
+def test_rejects_mismatched_leader_and_follower_speed():
+    """同一台同质 AUV 不能有两个速度(R13)。
+
+    Leader.step() 写死用 leader_speed_mps 推进测线,绕路阶段用
+    vehicle_speed_mps(=follower_speed_mps)。两者不等会让同一台车
+    沿测线一个速度、绕路另一个速度 —— 不报错、只静默偏掉结果,
+    所以必须在构造时就拒绝。
+    """
+    with pytest.raises(ValueError, match="只有一个速度"):
+        AdaptiveConfig(base=MissionConfig(leader_speed_mps=0.5,
+                                          follower_speed_mps=0.7))
+    # 相等则放行(默认 0.5/0.5)
+    AdaptiveConfig(base=MissionConfig(leader_speed_mps=0.6,
+                                      follower_speed_mps=0.6))

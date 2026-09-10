@@ -106,6 +106,17 @@ class AdaptiveConfig:
             raise ValueError(
                 f"mode_switch_time_s 须 >=0,收到 {self.mode_switch_time_s}"
                 "(0 是合法的:那是'不罚'对照,spec 4.5)")
+        if abs(self.base.leader_speed_mps - self.base.follower_speed_mps) > 1e-9:
+            # 第 4 类架构是**同一台**同质 AUV 既探又观 => 它只有一个速度。
+            # 但 `agents.Leader.step()` 内部写死用 `leader_speed_mps` 推进测线,
+            # 而绕路阶段用 `vehicle_speed_mps`( = follower_speed_mps)。
+            # 两者不等时,同一台车会沿测线一个速度、绕路另一个速度 —— 物理上说不通,
+            # 且不会报错,只会让结果静默偏掉。故在此当场拒绝。
+            raise ValueError(
+                f"同质自適応 AUV 只有一个速度,但 leader_speed_mps="
+                f"{self.base.leader_speed_mps} != follower_speed_mps="
+                f"{self.base.follower_speed_mps}。"
+                "本架构下两者必须相等(D16 已定 0.5/0.5 等速)。")
 
     # --- 从 base 派生(单一真相源) ---------------------------------------
     @property
@@ -114,7 +125,12 @@ class AdaptiveConfig:
 
     @property
     def vehicle_speed_mps(self) -> float:
-        """同质机既探又观,水平速度取 Follower 口径(与另外三个场景同一个数)。"""
+        """同质机既探又观,水平速度取 Follower 口径(与另外三个场景同一个数)。
+
+        ⚠ `__post_init__` 强制 `leader_speed_mps == follower_speed_mps`:
+        `agents.Leader.step()` 写死用 `leader_speed_mps` 推进测线,而绕路阶段
+        用本属性。同一台车不能有两个速度,故两者必须相等。
+        """
         return self.base.follower_speed_mps
 
     @property
