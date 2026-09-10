@@ -2099,7 +2099,10 @@ Expected: 全绿,含 5 个新测试。**贴出实际输出。**
 D:/nixingxing/Anaconda/envs/auv_py310/python.exe -m pytest -q 2>&1 | tail -5
 ```
 
-Expected: `387 passed, 1 skipped`(337 + 26 + 18 + 6)。若 `test_compare_methods.py` / `test_report.py`
+Expected: **`391 passed, 1 skipped`**(改动前基线 385 + 本任务 6)
+⚠ 计划里的累计基线数字曾多次过时(裁决往前面任务追加过测试)。
+**以实测为准,不以此处数字为准** —— 若不符,先 `git stash` 验一下改动前的真实基线,
+再判断是基线过时还是本任务出了问题。**任何情况下都不许改测试期望值去凑。**。若 `test_compare_methods.py` / `test_report.py`
 因列数变化而红,说明扩展泄漏到了三方法表 —— **回到 Step 3 修 `applies_to`,
 不要改那些测试的期望值。**
 
