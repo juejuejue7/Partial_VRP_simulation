@@ -838,8 +838,13 @@ test_generated_clusters_reproduce_observed_intra_rms 是标定回归:
   spec §3.7:`build_world_for_scenario` 写的是 East 跨度,与运行时 `MissionConfig.window_width_m=100`
   分叉,`01`/`03` 的诊断打印因此与 `04`/`09` 实跑的車道数不符。新代码不得重复这个错。
 - `frame` 继承 Mothra 的 `NEDFrame`,仅改 `north_extent_m` / `east_extent_m`。
-- 新点属性(`height_m` / `type_` / `depth_D_m` / `lon` / `lat` / `sequence_id`)
-  从真实 22 点的经验分布**有放回抽样**(同一 rng)。
+- 新点属性**按字段分三种策略**(不是统一的有放回抽样,这三种各有理由):
+  - `height_m` / `type_` / `depth_D_m` —— 从真实 22 点的经验分布**有放回抽样**(同一 rng),
+    以保住 14:8 的类型比与 4–18 m 的高度范围
+  - `lon` / `lat` —— 取**最近真实点**的值(确定性,非抽样)。合成点没有真实经纬度;
+    随机抽一个会把点放到地理上毫不相干的位置,最近邻至少保持局部一致
+  - `sequence_id` —— 赋**全新连续整数**(与 waypoint_id 同值)。它在契约里的语义是
+    「源表 Sequence ID,供回溯」,**有放回抽样会产生重复 ID,直接破坏该语义**
 
 - [ ] **Step 1: 追加失败测试**
 
