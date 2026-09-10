@@ -198,11 +198,15 @@ def synth_scenario_dir(spec_id: str, seed: int) -> str:
 
 def _extend_dataset(base: MothraDataset, new_xy: np.ndarray,
                     rng: np.random.Generator) -> MothraDataset:
-    """把新点接到真实点后面。属性从真实点经验分布有放回抽样。
+    """把新点接到真实点后面。新点属性**按字段分三种策略**,不是统一的有放回抽样。
 
-    ⚠ 真实点的所有字段**原样保留在前 22 行**,新点 waypoint_id 从 23 起。
-    `lon`/`lat` 仅供溯源,合成点没有真实经纬度 —— 按最近真实点的值填,
-    并在 meta 里标注它们对合成点无溯源意义。
+    ⚠ 真实点的所有字段**原样保留在前 N 行**,新点 waypoint_id 从 23 起。
+
+    | 字段 | 策略 | 理由 |
+    |---|---|---|
+    | `height_m` / `type_` / `depth_D_m` | 从真实点经验分布**有放回抽样**(同一 rng) | 保住 14:8 的类型比与 4-18 m 的高度范围 |
+    | `lon` / `lat` | 取**最近真实点**的值(确定性,非抽样) | 合成点没有真实经纬度;随机抽会把点放到地理上毫不相干的位置,最近邻至少保持局部一致。**对合成点无溯源意义**,meta 里已标注 |
+    | `sequence_id` | 赋**全新连续整数**(与 waypoint_id 同值) | 契约里它的语义是「源表 Sequence ID,供回溯」;**有放回抽样会产生重复 ID,直接破坏该语义** |
     """
     k = new_xy.shape[0]
     if k == 0:

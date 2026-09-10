@@ -276,7 +276,7 @@ def test_cluster_centres_respect_margin(ds):
 
 
 # ---------------- Task 3:世界构建 ----------------
-from vrpsim.synth import build_synth_world, select_kept_clusters
+from vrpsim.synth import build_synth_world, select_kept_clusters, synth_scenario_dir
 
 
 def test_s5a_keeps_exactly_11_points_from_two_whole_clusters(ds):
@@ -361,3 +361,27 @@ def test_synthetic_attributes_drawn_from_real_empirical_ranges(ds):
     assert new.height_m.max() <= ds.height_m.max()
     assert new.depth_D_m.min() >= ds.depth_D_m.min()
     assert new.depth_D_m.max() <= ds.depth_D_m.max()
+
+
+def test_synth_scenario_dir_seed_suffix_only_for_seeded_scenarios():
+    """补点场景(S1/S2/S3)的目录带 _seed<k>;确定性场景(S0/S5a/S5b)不带。
+
+    确定性场景不受 seed 影响,带后缀会造出多个内容完全相同的目录。
+    这条锚定该分支行为 —— Task 4 依赖它决定往哪里落盘。
+    """
+    import os
+    for sid in ("S1", "S2", "S3"):
+        assert os.path.basename(synth_scenario_dir(sid, 0)) == f"{sid}_seed0"
+        assert os.path.basename(synth_scenario_dir(sid, 4)) == f"{sid}_seed4"
+    for sid in ("S0", "S5a", "S5b"):
+        assert os.path.basename(synth_scenario_dir(sid, 0)) == sid
+        # 确定性场景:换 seed 不改变目录
+        assert synth_scenario_dir(sid, 0) == synth_scenario_dir(sid, 3)
+    # 全部落在 data/scenarios/synth/ 之下。
+    # 用 as_posix() 而非手写 replace:Windows 路径分隔符在源码里要转义,
+    # 转义位数写错不会报错、只会让断言恒假(本条测试初版就栽在这上面)。
+    from pathlib import PurePath
+    assert PurePath(synth_scenario_dir("S1", 0)).as_posix().endswith(
+        "data/scenarios/synth/S1_seed0")
+    assert PurePath(synth_scenario_dir("S0", 0)).as_posix().endswith(
+        "data/scenarios/synth/S0")
