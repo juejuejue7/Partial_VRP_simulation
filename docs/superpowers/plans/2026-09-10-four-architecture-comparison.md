@@ -2134,6 +2134,37 @@ test_three_method_table_is_unchanged_by_the_extension 守住扩展不泄漏到
 后两臂在 `report` 里都登记为 `SCENARIO_ADAPTIVE`(同一套 `applies_to`),
 用行标签区分 `n=1` / `n=3`。
 
+- [ ] **Step 0(裁决 R18):先给 `AdaptiveResult` 补 `duty_frac` 与 `summary()`**
+
+⚠ 派发前核实发现:`MissionResult` / `TwoPhaseResult` / `LawnmowerResult` **都有** `summary()`,
+`report.py` 的出表函数吃的就是它产出的字典;但 `AdaptiveResult` **没有**,也没有 `duty_frac`。
+不补,本任务第一步就会撞墙。这是计划在 Task 6 的字段清单里漏掉的。
+
+在 `VRPSimulation/vrpsim/adaptive.py` 的 `AdaptiveResult` 上补两个方法:
+
+**(a) `duty_frac(mode)`** —— 按模式统计占 `active_mask` 的比例,写法对齐
+`twophase.py::TwoPhaseResult.duty_frac`(那边按 `STATUS_*`,这边按 `MODE_*`)。
+
+**(b) `summary()`** —— 返回 `Dict[str, Any]`,`"scenario"` 取 `SCENARIO_ADAPTIVE`。
+键集合照 `TwoPhaseResult.summary()`,但**按下表处理三处差异**:
+
+| 键 | 第 4 类的取法 | 理由 |
+|---|---|---|
+| `duty_transit_frac` | `MODE_SURVEY` + `MODE_OBSERVE`(移动中)+ `MODE_RETURN` | 都是在水平移动 |
+| `duty_dwell_frac` | `MODE_OBSERVE`(拍照计时中) | 与另三类同义 |
+| **`duty_switch_frac`** | **`MODE_DESCEND` + `MODE_ASCEND`** | **第 4 类独有的第四个状态**。⚠ 不许把它并进 `idle`(它不是闲着)或 `dwell`(它不是在拍) |
+| `duty_idle_frac` | 其余(应≈0) | 第 4 类几乎总在做事 |
+| `duty_productive_frac` | `1 - duty_idle_frac` | 切换算"必要工作",计入 productive |
+| `leader_hold_frac` | `0.0` | 没有队友要等 |
+| 均衡族四键 | **不产出** | 已由 D27/R1 用 `applies_to` 结构性排除;`report.py` 的 `fmt_metric(spec, None)` 会渲染成 `—` |
+| `n_comm_messages` | `0` | 机间无通信,**真的是 0 不是"不适用"**(同二段式的口径注释) |
+
+并补三个**第 4 类专属诊断键**(不进跨方法表,供本方法自己的报告用):
+`n_excursions`、`switch_time_total_s`、`mode_switch_time_s`。
+
+⚠ `duty_transit + duty_dwell + duty_switch + duty_idle` 应当 ≈ 1.0,请在实现里
+用一句断言或注释把这条不变量写明。
+
 - [ ] **Step 1: 写脚本**
 
 照抄 `scripts/09_compare_methods.py` 的骨架(`_bootstrap`、argparse、
