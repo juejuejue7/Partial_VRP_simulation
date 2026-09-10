@@ -1626,7 +1626,8 @@ def test_each_excursion_charges_exactly_two_switches(mw):
     res = run_adaptive(cfg, mw)
     assert res.n_excursions >= 1
     expected = res.n_excursions * 2 * cfg.mode_switch_time_s
-    assert abs(res.switch_time_total_s - expected) < cfg.dt_s
+    # R14 后该值**精确**成立,不再需要 dt 容差 —— 收紧到 1e-9 以防漂移复发
+    assert abs(res.switch_time_total_s - expected) < 1e-9
 
 
 def test_zero_switch_cost_is_strictly_faster(mw):
@@ -1738,9 +1739,20 @@ def _step_towards(pos: np.ndarray, goal: np.ndarray, v: float, dt: float
 
             elif veh.mode in (MODE_DESCEND, MODE_ASCEND):
                 # 规范 5 / 7:原地计时。**不动位置、不动 leader** => 探査暂停
-                veh.timer_s -= dt
-                veh.switch_time_s += dt
-                if veh.timer_s <= 0.0:
+                #
+                # ⚠ R14:只消耗**剩余量** `min(dt, timer_s)`,不要无条件减去整个 dt。
+                #   写成"先减整个 dt、再判 <=0"会有两个后果:
+                #   (a) mode_switch_time_s=0(spec 4.5 的"不罚"对照)时,timer 一开始
+                #       就是 0,却仍会先记 dt 再转态 => switch_time_total_s 变成
+                #       2*n_excursions*dt 而非 0,零容差断言数学上不可达;
+                #   (b) mode_switch_time_s 不被 dt 整除时,最后一拍会多记一截。
+                #   默认 100/0.5=200 恰好整除,把 (b) 盖住了 —— 是巧合,不是正确性。
+                #   按下面写法,switch_time_total_s **精确等于**
+                #   2 * n_excursions * mode_switch_time_s。
+                step_s = min(dt, veh.timer_s)
+                veh.timer_s -= step_s
+                veh.switch_time_s += step_s
+                if veh.timer_s <= 1e-12:
                     veh.mode = (MODE_OBSERVE if veh.mode == MODE_DESCEND
                                 else MODE_RETURN)
 
@@ -1800,7 +1812,8 @@ def _step_towards(pos: np.ndarray, goal: np.ndarray, v: float, dt: float
 D:/nixingxing/Anaconda/envs/auv_py310/python.exe -m pytest tests/test_adaptive.py -q
 ```
 
-Expected: `14 passed`。**贴出实际输出。**
+Expected: `15 passed`(7 旧 + 8 新)。**贴出实际输出。**
+⚠ 旧版计划此处写 14,是在 Task 5 只有 6 条测试时写的;裁决 R13 给 Task 5 加了第 7 条,故为 15。
 
 - [ ] **Step 5: 提交**
 
