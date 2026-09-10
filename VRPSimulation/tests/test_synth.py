@@ -119,9 +119,9 @@ from vrpsim.synth import sample_new_targets
 
 
 def _new(spec_id, seed, ds):
-    """只要点坐标的简写。`sample_new_targets` 返回 (pts, sizes)。"""
-    pts, _sizes = sample_new_targets(ds.targets_ned, spec_by_id(spec_id),
-                                     np.random.default_rng(seed))
+    """只要点坐标的简写。`sample_new_targets` 返回 (pts, sizes, new_centres)。"""
+    pts, _sizes, _centres = sample_new_targets(ds.targets_ned, spec_by_id(spec_id),
+                                               np.random.default_rng(seed))
     return pts
 
 
@@ -143,7 +143,7 @@ def test_new_cluster_size_multiset_is_invariant_under_seed(ds):
     会破坏"簇内结构与真实一致"这个前提,而点数断言察觉不到。
     """
     for seed in range(6):
-        _pts, sizes = sample_new_targets(
+        _pts, sizes, _centres = sample_new_targets(
             ds.targets_ned, spec_by_id("S1"), np.random.default_rng(seed))
         assert tuple(sorted(sizes, reverse=True)) == MOTHRA_CLUSTER_SIZES, \
             f"seed={seed} 的新簇规模 {sizes},应为 {MOTHRA_CLUSTER_SIZES}"
@@ -151,28 +151,42 @@ def test_new_cluster_size_multiset_is_invariant_under_seed(ds):
 
 
 def test_new_cluster_centres_respect_the_real_minimum_separation(ds):
-    """新簇中心彼此 **且与真实簇中心** 间距 >= 41.93 m。
+    """新簇中心彼此 **且与真实簇中心** 间距 >= 41.93 m(精确阈值,无容差)。
+
+    控制器实测发现:早先版本断言的是"簇内点的均值",而不是采样器返回的
+    `new_centres`。簇均值相对**采样时的中心**有 O(sigma/sqrt(k)) 的抽样偏差,
+    k=3 时尾部可达十余米 —— 这是对着"约束的影子"断言,不是对着约束本身
+    断言,会假绿:200 个 seed 里 seed=49 的簇均值间距只有 28.371 m,远低于
+    41.93 m,而采样器实际施加的约束(`new_centres` 间距)从未违反过。
+
+    必须直接断言 `sample_new_targets` 返回的第三元 `new_centres` ——
+    那才是拒绝采样循环里真正比较、真正约束的量。
 
     与真实簇也要分开这一条,是 S1「簇数 5 -> 10」的成立条件:新簇贴到真实簇上
     就并成一个,"密度翻倍"会退化成"簇内变密"—— 那是被明确否掉的另一种口径。
-    四个采样区的可行性已实测(各 200 个 seed 全部成功),这条不会假红。
+
+    seed 覆盖 range(60),含已知的 seed=49(簇均值口径下的反例,用来确认
+    改用 new_centres 断言后不再假红)。
     """
     from vrpsim.contracts.synth import MOTHRA_MIN_CLUSTER_CENTER_SEP_M
     from vrpsim.synth import real_cluster_centres
     real = real_cluster_centres(ds.targets_ned)
     assert real.shape == (5, 2)
-    for seed in range(6):
-        pts, sizes = sample_new_targets(
+    for seed in range(60):
+        _pts, sizes, new_centres = sample_new_targets(
             ds.targets_ned, spec_by_id("S1"), np.random.default_rng(seed))
-        centres, lo = [], 0
-        for k in sizes:
-            centres.append(pts[lo:lo + k].mean(axis=0))
-            lo += k
-        allc = np.vstack([real, np.asarray(centres)])
-        D = np.hypot(allc[:, 0:1] - allc[:, 0], allc[:, 1:2] - allc[:, 1])
-        np.fill_diagonal(D, np.inf)
-        # 簇内点的均值与采样时的中心有 O(sigma/sqrt(k)) 的偏差,留 1 sigma 余量
-        assert D.min() >= MOTHRA_MIN_CLUSTER_CENTER_SEP_M - MOTHRA_INTRA_SIGMA_M
+        assert new_centres.shape == (len(sizes), 2)
+        # (a) 新簇中心彼此间距 >= 41.93 m
+        Dnn = np.hypot(new_centres[:, 0:1] - new_centres[:, 0],
+                       new_centres[:, 1:2] - new_centres[:, 1])
+        np.fill_diagonal(Dnn, np.inf)
+        assert Dnn.min() >= MOTHRA_MIN_CLUSTER_CENTER_SEP_M, \
+            f"seed={seed}:新簇中心互间最小距离 {Dnn.min():.3f} m < 41.93 m"
+        # (b) 新簇中心与真实簇中心间距 >= 41.93 m
+        Dnr = np.hypot(new_centres[:, 0:1] - real[:, 0],
+                       new_centres[:, 1:2] - real[:, 1])
+        assert Dnr.min() >= MOTHRA_MIN_CLUSTER_CENTER_SEP_M, \
+            f"seed={seed}:新簇中心与真实簇中心最小距离 {Dnr.min():.3f} m < 41.93 m"
 
 
 def test_min_cluster_centre_separation_matches_real_data(ds):
@@ -230,8 +244,8 @@ def test_generated_clusters_reproduce_observed_intra_rms(ds):
     """
     rms = []
     for seed in range(40):
-        new, sizes = sample_new_targets(ds.targets_ned, spec_by_id("S1"),
-                                        np.random.default_rng(seed))
+        new, sizes, _centres = sample_new_targets(ds.targets_ned, spec_by_id("S1"),
+                                                   np.random.default_rng(seed))
         # 点按簇顺序连续存放 ⇒ 用生成器返回的 sizes 累积切片还原分簇
         lo = 0
         sq = 0.0
@@ -250,8 +264,8 @@ def test_cluster_centres_respect_margin(ds):
     margin = CLUSTER_CENTER_MARGIN_SIGMA * MOTHRA_INTRA_SIGMA_M
     assert margin > 14.0   # 2 * 7.186 = 14.372
     for seed in range(5):
-        new, sizes = sample_new_targets(ds.targets_ned, spec_by_id("S2"),
-                                        np.random.default_rng(seed))
+        new, sizes, _centres = sample_new_targets(ds.targets_ned, spec_by_id("S2"),
+                                                   np.random.default_rng(seed))
         lo = 0
         for k in sizes:
             c = new[lo:lo + k].mean(axis=0)

@@ -60,21 +60,29 @@ def _far_enough(p: np.ndarray, pts: np.ndarray) -> bool:
 
 def sample_new_targets(existing_ned: np.ndarray, spec: SynthScenarioSpec,
                        rng: np.random.Generator
-                       ) -> Tuple[np.ndarray, Tuple[int, ...]]:
+                       ) -> Tuple[np.ndarray, Tuple[int, ...], np.ndarray]:
     """采样 `spec.n_new_clusters` 个新簇。
 
-    返回 `(pts, sizes)`:
-      pts   (22, 2) float64,新点坐标 [N, E],**按簇顺序连续存放**
-      sizes 实际用的簇规模序列 = MOTHRA_CLUSTER_SIZES 的一个随机排列
+    返回 `(pts, sizes, new_centres)`:
+      pts         (22, 2) float64,新点坐标 [N, E],**按簇顺序连续存放**
+      sizes       实际用的簇规模序列 = MOTHRA_CLUSTER_SIZES 的一个随机排列
+      new_centres (n_new_clusters, 2) float64,**采样时实际使用的新簇中心**
+                  (循环里的 `(cx, cy)`),按 `sizes` 的顺序、不含真实簇中心
 
     把 `sizes` 一并返回,是为了让调用方能**直接**按簇切片,而不必对结果重新
     聚类 —— 重聚类是个会因合法几何而失败的代理(两个中心即便隔了
     41.93 m,各自散开 2 sigma 后最近点对仍可能落进 eps=22 m 内)。
 
-    `spec.n_new_clusters == 0` 时返回 `(np.zeros((0,2)), ())`。
+    把 `new_centres` 一并返回,是因为它才是采样器**真正施加约束**的量
+    (>= 41.93 m 的间距检验就是对着它做的);簇内点的均值只是它的一个
+    带噪估计,偏差量级 O(sigma/sqrt(k)),k=3 时尾部可达十余米 —— 拿簇内
+    点均值去反推"新簇中心是否满足最小间距"会因这个抽样偏差而失真
+    (对着影子断言,不是对着约束本身断言)。
+
+    `spec.n_new_clusters == 0` 时返回 `(np.zeros((0,2)), (), np.zeros((0,2)))`。
     """
     if spec.n_new_clusters == 0:
-        return np.zeros((0, 2), dtype=FLOAT), ()
+        return np.zeros((0, 2), dtype=FLOAT), (), np.zeros((0, 2), dtype=FLOAT)
     if spec.n_new_clusters != len(MOTHRA_CLUSTER_SIZES):
         raise ValueError(
             f"n_new_clusters 目前只支持 {len(MOTHRA_CLUSTER_SIZES)}(= 真实簇数),"
@@ -98,6 +106,9 @@ def sample_new_targets(existing_ned: np.ndarray, spec: SynthScenarioSpec,
     # S2/S3 的真实簇本就在采样区外,这条对它们无约束力,但保持同一份代码路径。
     centres: List[np.ndarray] = [c for c in real_cluster_centres(placed)]
     n_pre_existing = len(centres)
+    # 只记录**本次新采样**的簇中心(不含上面预置的真实簇中心),按 sizes 的
+    # 顺序对应 —— 这是采样器真正施加 >= 41.93 m 约束的对象,见函数 docstring。
+    new_centres: List[np.ndarray] = []
     for k in sizes:
         # 簇中心:除了离边界 >= 2 sigma,还要离**已放的新簇中心** >= 41.93 m
         # (= 真实簇中心最小间距)。不加这条,5 个中心在 500x100 里均匀撒点
@@ -121,6 +132,7 @@ def sample_new_targets(existing_ned: np.ndarray, spec: SynthScenarioSpec,
                 "\n⚠ 四个采样区已实测可行(各 200 个 seed 全部成功),"
                 "触发这里说明区域或常数被改过。")
         centres.append(np.array([cx, cy], dtype=FLOAT))
+        new_centres.append(np.array([cx, cy], dtype=FLOAT))
         got = 0
         while got < k:
             for _ in range(MAX_REJECTION_TRIES):
@@ -140,4 +152,5 @@ def sample_new_targets(existing_ned: np.ndarray, spec: SynthScenarioSpec,
                     f"{spec.scenario_id}:簇内第 {got + 1}/{k} 个点在 "
                     f"{MAX_REJECTION_TRIES} 次采样内未能满足最小间距 "
                     f"{MOTHRA_MIN_SEPARATION_M} m —— 参数被改坏了,不静默降级。")
-    return np.asarray(out, dtype=FLOAT), tuple(sizes)
+    return (np.asarray(out, dtype=FLOAT), tuple(sizes),
+            np.asarray(new_centres, dtype=FLOAT))
