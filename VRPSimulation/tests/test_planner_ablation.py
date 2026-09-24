@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 
@@ -11,6 +12,25 @@ import numpy as np
 import pytest
 
 from vrpsim import ablation
+
+
+def _load_script(name: str):
+    """按路径加载 scripts/ 下的脚本(文件名以数字开头,不能当模块 import)。"""
+    import importlib.util
+    import sys
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sd = os.path.join(root, "scripts")
+    if sd not in sys.path:
+        sys.path.insert(0, sd)
+    spec = importlib.util.spec_from_file_location(
+        name.replace(".py", "").replace(".", "_"), os.path.join(sd, name))
+    mod = importlib.util.module_from_spec(spec)
+    # ⚠ 必须先登记到 sys.modules 再 exec:`@dataclass` 在装饰时会去
+    #   `sys.modules[cls.__module__]` 查类型,没登记就是 AttributeError。
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def test_instances_are_the_eighteen_of_experiment_2():
@@ -119,3 +139,106 @@ def test_sign_test_known_case():
     assert (r["wins"], r["losses"], r["ties"]) == (9, 1, 1)
     assert abs(r["p_value"] - 0.021484375) < 1e-12       # 双侧 binom(9;10,0.5)
     assert ablation.sign_test([1.0], [1.0])["p_value"] == 1.0
+
+
+def test_summary_script_reports_per_planner_T_and_n_and_masks_unhealthy_baseline(
+        tmp_path, monkeypatch):
+    """22 汇总脚本 review round 1 修复的回归:
+
+    1) 分解表以前只报一份共用的 T(取自 NAIVE 里最后一个规划器,即 random)——
+       三个规划器列其实各自的健康实例集不同,T 应各自报,连同 n(健康实例数)。
+    2) 基线(③ lawnmower / ④ⁿ³)那一行覆盖率<1 或超时时,以前从没被过滤过;
+       现在要跟 ① 的健康实例集一样,把基线不健康的实例也从分解里剔除。
+    3) 占比不可求(分母来自缺失基线导致的 NaN,而非 |T| 过小的 None)时,
+       以前会打印成 "nan%",现在要跟 T/A 一样显示 "—"。
+
+    用 tmp_path 搭一棵假的 `logs/{ablation,arms}/<leaf>/*.csv`,monkeypatch 脚本的
+    `LOGS_DIR` 与 `ablation.INSTANCES`,不依赖 288 次批跑的真实数据。
+    """
+    SCR = _load_script("22_summarise_planner_ablation.py")
+
+    # 3 个落在 SCEN_ORDER 既有场景 "S0" 下的假实例(S0_seedA/B/C)。
+    leaves = ["S0_seedA", "S0_seedB", "S0_seedC"]
+    fake_instances = tuple(("S0", i, leaf) for i, leaf in enumerate(leaves))
+
+    def _row(arch, planner, t_pt, t_comp, coverage=1.0, timed_out=False):
+        return {"run_id": f"{arch}_{planner}", "arch": arch, "planner": planner,
+                "planner_seed": 0, "scenario": arch,
+                "t_per_target_s": t_pt, "t_complete_s": t_comp,
+                "fleet_distance_m": 1000.0, "max_distance_m": 500.0,
+                "load_imbalance_time_frac": 0.1,
+                "coverage": coverage, "timed_out": timed_out}
+
+    # vrp/exact、vrp/greedy 三个实例全部健康;
+    # vrp/nearest 在 S0_seedB(L2)不健康;vrp/random 在 S0_seedA(L1)不健康 ——
+    # 三个规划器因此各自对应不同的健康实例子集。
+    vrp_exact = [_row("vrp", "exact", v, c) for v, c in
+                zip((40.0, 42.0, 44.0), (140.0, 142.0, 144.0))]
+    vrp_greedy = [_row("vrp", "greedy", v, c) for v, c in
+                 zip((60.0, 64.0, 68.0), (160.0, 164.0, 168.0))]
+    vrp_nearest = [_row("vrp", "nearest", v, c, coverage=cov) for v, c, cov in
+                   zip((70.0, 71.0, 78.0), (170.0, 171.0, 178.0), (1.0, 0.5, 1.0))]
+    vrp_random = [_row("vrp", "random", v, c, coverage=cov) for v, c, cov in
+                  zip((95.0, 90.0, 99.0), (195.0, 190.0, 199.0), (0.5, 1.0, 1.0))]
+    # twophase 全部健康;数值与本测试断言无关,只为让健康表 / ② / ③ 不缺格子。
+    tp_exact = [_row("twophase", "exact", v, c) for v, c in
+               zip((240.0, 242.0, 244.0), (340.0, 342.0, 344.0))]
+    tp_greedy = [_row("twophase", "greedy", v, c) for v, c in
+                zip((260.0, 264.0, 268.0), (360.0, 364.0, 368.0))]
+    tp_nearest = [_row("twophase", "nearest", v, c) for v, c in
+                 zip((270.0, 271.0, 278.0), (370.0, 371.0, 378.0))]
+    tp_random = [_row("twophase", "random", v, c) for v, c in
+                zip((295.0, 290.0, 299.0), (395.0, 390.0, 399.0))]
+
+    ablation_fields = ["run_id", "arch", "planner", "planner_seed", "scenario",
+                       "t_per_target_s", "t_complete_s", "fleet_distance_m",
+                       "max_distance_m", "load_imbalance_time_frac",
+                       "coverage", "timed_out"]
+    arms_fields = ["run_id", "t_per_target_s", "t_complete_s", "fleet_distance_m",
+                  "max_distance_m", "load_imbalance_time_frac", "coverage", "timed_out"]
+
+    def _write(path, fieldnames, rows):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            wr = csv.DictWriter(f, fieldnames=fieldnames)
+            wr.writeheader()
+            wr.writerows(rows)
+
+    for i, leaf in enumerate(leaves):
+        rows = [vrp_exact[i], vrp_greedy[i], vrp_nearest[i], vrp_random[i],
+                tp_exact[i], tp_greedy[i], tp_nearest[i], tp_random[i]]
+        _write(str(tmp_path / "ablation" / leaf / "ablation.csv"), ablation_fields, rows)
+
+        # ③ lawnmower:t_complete_s 全部缺失(模拟基线那一列没有该指标),
+        # 且第 3 个实例(S0_seedC)覆盖率 0.5 ⇒ 不健康,须被剔除。
+        lm = {"run_id": "lawnmower", "t_per_target_s": (100.0, 104.0, 110.0)[i],
+              "t_complete_s": "", "fleet_distance_m": 2000.0, "max_distance_m": 800.0,
+              "load_imbalance_time_frac": 0.15,
+              "coverage": (1.0, 1.0, 0.5)[i], "timed_out": False}
+        # ④ⁿ³:全部健康,数值仅为让非比例指标的 decompose 不炸,不参与断言。
+        ad = {"run_id": "adaptive_n3", "t_per_target_s": (200.0, 202.0, 204.0)[i],
+              "t_complete_s": (300.0, 302.0, 304.0)[i], "fleet_distance_m": 2500.0,
+              "max_distance_m": 900.0, "load_imbalance_time_frac": 0.2,
+              "coverage": 1.0, "timed_out": False}
+        _write(str(tmp_path / "arms" / leaf / "arms_compare.csv"), arms_fields, [lm, ad])
+
+    monkeypatch.setattr(SCR, "LOGS_DIR", str(tmp_path))
+    monkeypatch.setattr(ablation, "INSTANCES", fake_instances)
+
+    SCR.main()
+    text = (tmp_path / "planner_ablation_summary.md").read_text(encoding="utf-8")
+
+    assert "nan%" not in text        # 修复3:占比非有限值时不许显示成 "nan%"
+
+    # 修复1+2:`t_per_target_s` 分解表里,③ lawnmower 一行,三个规划器列的
+    # T/A/P/占比/n 各不相同 —— 都各自算了自己的健康实例集,且都排除了
+    # 基线不健康的 S0_seedC。
+    assert "+61.0 / +40.0 / +21.0 / 34% (n=2)" in text   # greedy: {L1,L2}
+    assert "+60.0 / +30.0 / +30.0 / 50% (n=1)" in text   # nearest: {L1}(L2 的 vrp/nearest 不健康)
+    assert "+62.0 / +14.0 / +48.0 / 77% (n=1)" in text   # random: {L2}(L1 的 vrp/random 不健康)
+
+    # 修复3:`t_complete_s` 分解表里,基线该列全部缺失 ⇒ T/A 显示 "—";
+    # P 仍可求(只看 ① 内部两个规划器格,不依赖基线),占比显示 "—" 而非 "nan%"。
+    assert "— / — / +21.0 / — (n=2)" in text
+    assert "— / — / +30.0 / — (n=1)" in text
+    assert "— / — / +48.0 / — (n=1)" in text

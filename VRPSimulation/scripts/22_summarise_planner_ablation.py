@@ -42,13 +42,14 @@ def _ok(row: Dict[str, str]) -> bool:
 
 def load_cells():
     """cells[leaf][(arch, planner)] = {metric: value}(random 取 5 种子均值);
-    ok[leaf][(arch, planner)] = 全部种子都全覆盖且未超时;base[leaf][arm] = {metric: value}"""
+    ok[leaf][(arch, planner)] = 全部种子都全覆盖且未超时;base[leaf][arm] = {metric: value};
+    base_ok[leaf][arm] = 基线(③/④ⁿ³)那一行是否全覆盖且未超时(同 _ok 口径,spec §5.1)。"""
     missing = [leaf for _, _, leaf in ablation.INSTANCES
                if not os.path.exists(os.path.join(LOGS_DIR, "ablation", leaf, "ablation.csv"))]
     if missing:
         raise FileNotFoundError(f"缺少 ablation.csv,共 {len(missing)} 个 leaf:{', '.join(missing)}")
 
-    cells, ok, base = {}, {}, {}
+    cells, ok, base, base_ok = {}, {}, {}, {}
     for spec_id, _seed, leaf in ablation.INSTANCES:
         rows = _read_csv(os.path.join(LOGS_DIR, "ablation", leaf, "ablation.csv"))
         acc = defaultdict(list)
@@ -62,7 +63,8 @@ def load_cells():
                                                                 "arms_compare.csv"))}
         base[leaf] = {arm: {m: _f(arms[arm].get(m, "")) for m in ablation.METRICS}
                       for arm, _ in BASELINES}
-    return cells, ok, base
+        base_ok[leaf] = {arm: _ok(arms[arm]) for arm, _ in BASELINES}
+    return cells, ok, base, base_ok
 
 
 def _scen(leaf: str) -> str:
@@ -76,7 +78,7 @@ def _fmt(v: Optional[float], frac: bool) -> str:
 
 
 def main() -> None:
-    cells, ok, base = load_cells()
+    cells, ok, base, base_ok = load_cells()
     out: List[str] = ["# 実験3 规划器消融汇总(D28)\n",
                       "spec:`docs/superpowers/specs/2026-09-25-planner-ablation-design.md`。"
                       "口径全部取自 `vrpsim/ablation.py`,指标取自 `contracts/metrics.py`,不新造。\n"]
@@ -98,22 +100,23 @@ def main() -> None:
         return float(np.mean([getter(l) for l in leaves]))
 
     # ---- 分解表(vs ③ / ④ⁿ³)----
+    # 每个 p 的健康实例集不同(取决于 vrp/p、vrp/exact、该基线三者是否都健康),
+    # 因此 T 不能只报一份(共用会取到最后一个 p 的值)—— 每个 p 单独报 T 与 n(健康实例数)。
     for m in ablation.METRICS:
         frac = m in ablation.FRACTION_METRICS
         out.append(f"## ① 分解 `{m}`(规划器占比 = P_p/T;场景级均值之比)\n")
-        out.append("| 场景 | 基线 | T | " + " | ".join(f"A/P/占比 ({p})" for p in NAIVE) + " |")
-        out.append("|---|---|---|" + "---|" * len(NAIVE))
+        out.append("| 场景 | 基线 | " + " | ".join(f"T/A/P/占比 ({p})" for p in NAIVE) + " |")
+        out.append("|---|---|" + "---|" * len(NAIVE))
         for s in SCEN_ORDER:
             for arm, label in BASELINES:
                 if frac and arm == "adaptive_n3":
-                    out.append(f"| {s} | {label} | — | " + " | ".join("—" for _ in NAIVE)
+                    out.append(f"| {s} | {label} | " + " | ".join("—" for _ in NAIVE)
                                + " |  (D27:均衡族不适用于 adaptive)")
                     continue
                 cols = []
-                t_str = "—"
                 for p in NAIVE:
                     leaves = [l for l in by_scen[s]
-                              if ok[l][("vrp", p)] and ok[l][("vrp", "exact")]]
+                              if ok[l][("vrp", p)] and ok[l][("vrp", "exact")] and base_ok[l][arm]]
                     if not leaves:
                         cols.append("⚠ 无健康实例")
                         continue
@@ -121,10 +124,11 @@ def main() -> None:
                                            mean(leaves, lambda l: cells[l][("vrp", "exact")][m]),
                                            mean(leaves, lambda l: cells[l][("vrp", p)][m]),
                                            fraction=frac)
-                    t_str = _fmt(d.total, frac)
-                    sh = "—" if d.share is None else f"{d.share:.0%}"
-                    cols.append(f"{_fmt(d.arch, frac)} / {_fmt(d.planner, frac)} / {sh}")
-                out.append(f"| {s} | {label} | {t_str} | " + " | ".join(cols) + " |")
+                    sh = ("—" if d.share is None or not np.isfinite(d.share)
+                          else f"{d.share:.0%}")
+                    cols.append(f"{_fmt(d.total, frac)} / {_fmt(d.arch, frac)} / "
+                               f"{_fmt(d.planner, frac)} / {sh} (n={len(leaves)})")
+                out.append(f"| {s} | {label} | " + " | ".join(cols) + " |")
         out.append("")
 
     # ---- 2×2 析因(vs ②)----
@@ -144,7 +148,8 @@ def main() -> None:
                 g = {k: mean(leaves, lambda l, k=k: cells[l][k][m]) for k in need}
                 f = ablation.factorial(g[need[0]], g[need[1]], g[need[2]], g[need[3]])
                 cols.append(" / ".join(_fmt(f[x], frac)
-                                       for x in ("arch_main", "planner_main", "interaction")))
+                                       for x in ("arch_main", "planner_main", "interaction"))
+                           + f" (n={len(leaves)})")
             out.append(f"| {s} | " + " | ".join(cols) + " |")
         out.append("")
 
