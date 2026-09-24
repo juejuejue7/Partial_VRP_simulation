@@ -84,3 +84,38 @@ def test_run_grid_counts():
     assert len(g) * len(ablation.INSTANCES) == 288
     assert ("vrp", "random", 4) in g and ("twophase", "exact", 0) in g
     assert all(s == 0 for _, p, s in g if p != "random")
+
+
+def test_decompose_identity_and_share():
+    d = ablation.decompose(100.0, 40.0, 70.0, fraction=False)
+    assert (d.total, d.arch, d.planner) == (60.0, 30.0, 30.0)
+    assert d.arch + d.planner == d.total and d.share == 0.5
+
+
+def test_decompose_threshold_relative_5pct():
+    assert ablation.decompose(41.9, 40.0, 41.0, fraction=False).share is None   # |T|=1.9 < 2.0
+    assert ablation.decompose(42.1, 40.0, 41.0, fraction=False).share is not None
+
+
+def test_decompose_threshold_fraction_1pp():
+    assert ablation.decompose(0.015, 0.006, 0.01, fraction=True).share is None  # 0.9 pp
+    assert ablation.decompose(0.020, 0.006, 0.01, fraction=True).share is not None
+
+
+def test_decompose_negative_arch_not_clipped():
+    d = ablation.decompose(50.0, 40.0, 60.0, fraction=False)
+    assert d.arch == -10.0 and d.share == 2.0
+
+
+def test_factorial_hand_example():
+    f = ablation.factorial(m1_exact=30.0, m1_p=36.0, m2_exact=50.0, m2_p=70.0)
+    assert f == {"arch_main": 0.5 * (20.0 + 34.0),
+                 "planner_main": 0.5 * (6.0 + 20.0),
+                 "interaction": 20.0 - 6.0}
+
+
+def test_sign_test_known_case():
+    r = ablation.sign_test([1.0] * 9 + [2.0, 5.0], [2.0] * 9 + [1.0, 5.0])
+    assert (r["wins"], r["losses"], r["ties"]) == (9, 1, 1)
+    assert abs(r["p_value"] - 0.021484375) < 1e-12       # 双侧 binom(9;10,0.5)
+    assert ablation.sign_test([1.0], [1.0])["p_value"] == 1.0
