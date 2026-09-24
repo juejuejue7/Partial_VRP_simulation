@@ -74,3 +74,22 @@ def mission_fingerprint(npz_path: str) -> Dict[str, str]:
 def compare_fingerprints(base: Dict[str, str], new: Dict[str, str]) -> List[str]:
     """不一致的键(只看 base 里有的键;new 多出的键 —— 如 first_seen_t_s —— 不算差异)。"""
     return sorted(k for k in base if new.get(k) != base[k])
+
+
+ARCHS = ("vrp", "twophase")
+PLANNERS = ("exact", "greedy", "nearest", "random")
+RANDOM_SEEDS = (0, 1, 2, 3, 4)
+
+
+def run_grid(planners=PLANNERS, seeds=RANDOM_SEEDS) -> List[Tuple[str, str, int]]:
+    """(arch, planner, planner_seed)。只有 random 展开种子;其余种子恒 0(规划器不读它)。"""
+    out: List[Tuple[str, str, int]] = []
+    for arch in ARCHS:
+        for p in planners:
+            for s in (seeds if p == "random" else (0,)):
+                out.append((arch, p, int(s)))
+    return out
+
+
+def run_id(arch: str, planner: str, seed: int) -> str:
+    return f"{arch}_{planner}" + (f"_s{seed}" if planner == "random" else "")

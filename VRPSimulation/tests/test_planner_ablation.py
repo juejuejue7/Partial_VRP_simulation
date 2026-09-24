@@ -76,3 +76,11 @@ def test_exact_bitwise_matches_experiment_2(tmp_path, spec_id, leaf):
     p = str(tmp_path / "mission.npz")
     save_result(res, p)
     assert ablation.compare_fingerprints(base, ablation.mission_fingerprint(p)) == []
+
+
+def test_run_grid_counts():
+    g = ablation.run_grid(("exact", "greedy", "nearest", "random"), (0, 1, 2, 3, 4))
+    assert len(g) == 16                          # 每架构 3 + 5
+    assert len(g) * len(ablation.INSTANCES) == 288
+    assert ("vrp", "random", 4) in g and ("twophase", "exact", 0) in g
+    assert all(s == 0 for _, p, s in g if p != "random")
