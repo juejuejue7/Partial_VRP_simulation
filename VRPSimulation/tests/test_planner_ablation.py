@@ -1,0 +1,58 @@
+"""実験3 规划器消融的受入(spec 2026-09-25-planner-ablation-design.md)。
+
+⚠ `data/` 被 .gitignore:依赖落盘场景的测试在缺数据时 skip,不伪造通过。
+"""
+from __future__ import annotations
+
+import json
+import os
+
+import numpy as np
+import pytest
+
+from vrpsim import ablation
+
+
+def test_instances_are_the_eighteen_of_experiment_2():
+    leaves = [leaf for _, _, leaf in ablation.INSTANCES]
+    assert len(leaves) == 18 == len(set(leaves))
+    assert leaves[:3] == ["S0_seed0", "S5a_seed0", "S5b_seed0"]
+    for s in ("S1", "S2", "S3"):
+        assert [f"{s}_seed{k}" for k in range(5)] == [l for l in leaves if l.startswith(s + "_")]
+
+
+def test_fingerprint_ignores_wall_clock(tmp_path):
+    """plan_stats 第 7 列 = solve_wall_s(挂钟),必须排除;其余任何一位变了都要报。"""
+    ps = np.arange(18, dtype=float).reshape(2, 9)
+    a = tmp_path / "a.npz"
+    np.savez(a, t_s=np.arange(3.0), plan_stats=ps,
+             meta_json=np.array(json.dumps({"k": 1})))
+    (tmp_path / "a_assignments.json").write_text(json.dumps(
+        {"summary": {"x": 1, "solve_wall_s_mean": 0.3},
+         "plan_rounds": [{"pool_size": 3, "solve_wall_s": 0.1}],
+         "assignments": []}), encoding="utf-8")
+    fa = ablation.mission_fingerprint(str(a))
+
+    ps2 = ps.copy(); ps2[:, 7] += 5.0
+    b = tmp_path / "b.npz"
+    np.savez(b, t_s=np.arange(3.0), plan_stats=ps2,
+             meta_json=np.array(json.dumps({"k": 1})), first_seen_t_s=np.zeros(2))
+    (tmp_path / "b_assignments.json").write_text(json.dumps(
+        {"summary": {"x": 1, "solve_wall_s_mean": 9.9},
+         "plan_rounds": [{"pool_size": 3, "solve_wall_s": 7.0}],
+         "assignments": []}), encoding="utf-8")
+    fb = ablation.mission_fingerprint(str(b))
+    assert ablation.compare_fingerprints(fa, fb) == []      # 新增键不算差异
+
+    ps3 = ps.copy(); ps3[0, 4] += 1.0                        # pool_size 变了
+    np.savez(b, t_s=np.arange(3.0), plan_stats=ps3,
+             meta_json=np.array(json.dumps({"k": 1})))
+    assert ablation.compare_fingerprints(fa, ablation.mission_fingerprint(str(b))) == ["plan_stats"]
+
+
+def test_exact_fingerprint_fixture_covers_all_instances():
+    with open(ablation.FINGERPRINT_FIXTURE, encoding="utf-8") as f:
+        fx = json.load(f)
+    assert sorted(fx) == sorted(leaf for _, _, leaf in ablation.INSTANCES)
+    for leaf, fp in fx.items():
+        assert {"visit_time_s", "plan_stats", "meta_json", "assignments_json"} <= set(fp), leaf
