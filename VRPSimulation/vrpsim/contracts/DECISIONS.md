@@ -1619,6 +1619,16 @@ D21 把 `vrp_time_limit_s` 定为 **30 s**，并且它是**一个字段被两个
 见 spec §5:分解 A_p + P_p ≡ T;场景级用均值之比;"—" 阈值 相对 5% / 比例类 1 pp;A_p<0 不截断;
 ② 用 2×2 析因(架构主效应、规划器主效应、交互项);鲁棒性 = 退化比成对符号检验,仅时间/距离类指标。
 
+### 落地(2026-09-25 之后,按实际提交填写 commit 号)
+- 契约:`452475d` feat(D28): 实验3 契约 —— solver 新取值、planner_seed、PlannerMemo
+- 朴素规划器:`da1f6a1` feat(D28): 朴素规划器 nearest/random —— 粘滞分配 + FIFO;`4ed0cc9` fix(D28): naive_planner 改为简体中文
+- ① 接入:`90a92d9` feat(D28): ① 局部VRP 接入朴素规划器;exact 逐位不变
+- ② 接入:`92b72d6` feat(D28): ② 二段式接入朴素规划器(阶段1 记发现顺序,阶段2 一次分配)
+- 21:`1fef620` feat(exp3): 21 批跑脚本 —— 288 次 + 18 实例 exact 逐位验收
+- 22:`29ba1a1` feat(exp3): 分解/析因/符号检验口径 + 22 汇总脚本;`f108f9f` fix(exp3): 22 分解表逐规划器报 T 与 n、基线健康检查
+- `logs/ablation/exact_invariance.md`:18/18 逐位一致
+- 汇总:`logs/planner_ablation_summary.md`
+
 ---
 
 ## 待裁决（提交人工，未决前不许自行实现）
