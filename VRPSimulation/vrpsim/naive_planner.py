@@ -1,4 +1,4 @@
-"""[実験3 / D28] 朴素規劃器:粘滞分配 + FIFO。
+"""[实验3 / D28] 朴素规划器:粘滞分配 + FIFO。
 
 与 `planner.solve_minmax_vrp_from` 同一返回形状(routes[i] = pool 内位置序列),
 故 `plan_round` 的截断/投影/Assignment 组装一行不用改。

@@ -1,4 +1,4 @@
-"""実験3 朴素规划器(nearest / random)与粘滞记忆的受入。spec §2、§8.2。"""
+"""实验3 朴素规划器(nearest / random)与粘滞记忆的受入。spec §2、§8.2。"""
 from __future__ import annotations
 
 import os
