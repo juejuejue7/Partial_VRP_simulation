@@ -1588,6 +1588,37 @@ D21 把 `vrp_time_limit_s` 定为 **30 s**，并且它是**一个字段被两个
 
 ---
 
+## D28 — 实验3 规划器消融口径(2026-09-25 人工裁决)
+
+设计全文:`docs/superpowers/specs/2026-09-25-planner-ablation-design.md`。本条只钉契约与口径。
+
+### 目的
+量化实验2 中 ① 的优势有多少来自协作架构、多少来自局部VRP 规划器。
+{① 并行, ② 逐次} × {exact, greedy, nearest, random} 析因,18 实例,random 种子 0–4。
+
+### 契约
+- `MissionConfig.solver` 取值扩为 `exact|ortools|greedy|nearest|random`;非法值 `ValueError`。
+- `MissionConfig.planner_seed: int = 0`(仅 random 读);`TwoPhaseConfig` 经 `base` 代理,不另立字段。
+- `contracts/planner_memo.py::PlannerMemo`:`first_seen_t_s`(首次落入 Leader 窗口的仿真时刻,逐拍,
+  对所有规划器都记、纯旁路)、`owner`(粘滞归属,仅朴素规划器写)。
+
+### 朴素规划器语义
+- **粘滞**:目标首次出现在某轮池中时定 owner,之后永不改。实时调整是局部VRP 的特征,朴素规划器不享有。
+- nearest:owner = 此刻离它最近的 Follower(D11 解析推算位置;等距取 id 小)。
+- random:owner = blake2b(`f"{seed}:{waypoint_id}"`) mod n(不用内建 hash)。
+- 每台序列 = 本轮池中本台 owner 的目标,按 `first_seen_t_s` 升序、平局按 waypoint_id 升序(FIFO)。
+- 架构机制(规划周期、握手、池定义、释放回池、截断、投影、Leader 等待)一律不动。
+- ② 阶段2 一次性分配,nearest 按起点 (0,0)/(0,100) ⇒ **退化为 East=50 m 切分**(二段式结构的直接推论,须写入论文;
+  鲁棒性结论不得仅凭 nearest)。
+
+### 不变性
+- **硬性**:① exact 18 实例与实验2 落盘逐位相同(指纹 fixture `tests/fixtures/exp3_exact_fingerprints.json`)。
+- ② exact 走挂钟预算 OR-Tools(R26 ⑦),**不设**不变性;本批次重跑,与实验2 报告的差异以脚注说明。
+
+### 分析口径
+见 spec §5:分解 A_p + P_p ≡ T;场景级用均值之比;"—" 阈值 相对 5% / 比例类 1 pp;A_p<0 不截断;
+② 用 2×2 析因(架构主效应、规划器主效应、交互项);鲁棒性 = 退化比成对符号检验,仅时间/距离类指标。
+
 ---
 
 ## 待裁决（提交人工，未决前不许自行实现）

@@ -69,6 +69,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from .config import MothraSimConfig
+from .planner_memo import ALL_SOLVERS
 
 # --- 序列里的特殊 waypoint 标记 ------------------------------------------
 WP_NONE: int = -1          # 无
@@ -294,7 +295,11 @@ class MissionConfig:
     vrp_exact_max_targets: int = 13      # 精确解的池上限(见下表)
     vrp_gls_lambda: float = 100.0        # ortools GLS 惩罚系数(默认 0.1 太小,见上)
     vrp_span_coefficient: int = 1000     # min-max 强度,同 msim ortools_vrp
-    solver: str = "exact"                # "exact" | "ortools" | "greedy"
+    solver: str = "exact"                # "exact" | "ortools" | "greedy" | "nearest" | "random"
+    # D28(实验3):nearest / random 是消融用的**朴素分配规则**(粘滞分配 + FIFO),
+    # 不是求解器,只在 `plan_round` / `run_twophase` 的求解那一步分发。
+    # 分发只按本字段的**值**,不按方法/架构身份(同 D21/D24)。
+    planner_seed: int = 0                # 仅 random 读取;其余规划器忽略(D28)
     #
     # vrp_exact_max_targets 取 13 的依据(2026-08-25 人工裁决):
     #   (a) 覆盖率:七个场景 775 次局部VRP 求解,池大小上限恰为 13,无一超过;
@@ -309,6 +314,8 @@ class MissionConfig:
     settle_time_s: float = 60.0          # Leader 走完后再多跑一段,让 Follower 收尾
 
     def __post_init__(self):
+        if self.solver not in ALL_SOLVERS:
+            raise ValueError(f"solver 必须是 {ALL_SOLVERS} 之一: {self.solver!r}")
         if self.acoustic_hop_s < 0.0:
             raise ValueError(f"acoustic_hop_s 不能为负: {self.acoustic_hop_s}")
         if self.plan_period_s <= 0.0:
