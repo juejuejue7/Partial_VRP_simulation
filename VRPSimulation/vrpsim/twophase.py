@@ -29,11 +29,15 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 from msim.contracts.types import FLOAT
+from msim.geometry.window import window_contains_world
 
 from .agents import Follower, Leader, QueueItem
+from .contracts.config import mothra_window_config
 from .contracts.mission import (STATUS_DWELL, STATUS_IDLE, STATUS_NAMES,
                                 STATUS_TRANSIT)
+from .contracts.planner_memo import NAIVE_SOLVERS, PlannerMemo
 from .contracts.twophase import TwoPhaseConfig
+from .naive_planner import plan_naive
 from .planner import solve_minmax_vrp_from
 from .windows import leader_track
 from .world import MothraWorld, build_mothra_world
@@ -66,6 +70,9 @@ class TwoPhaseResult:
     # 与路程相等; 偶数条车道结束在南端时它是 0, 会把 Leader 的整条测线白送掉,
     # 令 `fleet_distance_m` 系统性偏小(2026-08-25 修)。
     leader_distance_total_m: float = 0.0
+    # 实验3(D28):阶段1 首次落入 Leader 窗口的时刻、朴素规划器的归属
+    first_seen_t_s: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=FLOAT))
+    planner_owner: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int32))
     meta: Dict[str, Any] = field(default_factory=dict)
 
     # --- 与另外两个场景平行的口径 ----------------------------------------
@@ -234,18 +241,29 @@ def run_twophase(cfg: Optional[TwoPhaseConfig] = None,
     # 解在这里(而非阶段1 结束那一拍)是因为串行结构下起点已知且不会变,
     # 结果逐位相同;`n_vrp_solves` 会把"只解一次"这件事记下来供测试断言。
     starts = [np.asarray(s, dtype=FLOAT).reshape(2) for s in cfg.vehicle_starts_ned]
-    _t0 = time.perf_counter()
-    # ⚠ n = 全体目标(46~66),远超 `vrp_exact_max_targets` ⇒ 这里**必然**走 ortools。
-    #   分流参数照传不误:口径由 `solve_minmax_vrp_from` 一处决定,不在调用方分支。
-    routes, solver_used = solve_minmax_vrp_from(
-        starts, list(ds.targets_ned),
-        time_limit_s=cfg.vrp_time_limit_s,
-        span_coefficient=base.vrp_span_coefficient,
-        exact_max_targets=base.vrp_exact_max_targets,
-        gls_lambda=base.vrp_gls_lambda,
-        solver=cfg.solver)
-    # ⚠ 挂钟量,宿主机相关,**不进入仿真时间轴**(与 D15 对 solve_wall_s 的定性一致)
-    solve_wall_s = time.perf_counter() - _t0
+    memo = PlannerMemo.empty(n_t)
+    win_cfg = mothra_window_config(look_back_m=base.window_look_back_m,
+                                   width_m=base.window_width_m)
+    naive = base.solver in NAIVE_SOLVERS
+    if naive:
+        # D28:朴素规划器要按"发现顺序"排,必须等阶段1 走完才分配(见主循环)。
+        #   仍然只分配一次,与二段式定义一致。
+        routes = None
+        solver_used = base.solver
+        solve_wall_s = 0.0
+    else:
+        _t0 = time.perf_counter()
+        # ⚠ n = 全体目标(46~66),远超 `vrp_exact_max_targets` ⇒ 这里**必然**走 ortools。
+        #   分流参数照传不误:口径由 `solve_minmax_vrp_from` 一处决定,不在调用方分支。
+        routes, solver_used = solve_minmax_vrp_from(
+            starts, list(ds.targets_ned),
+            time_limit_s=cfg.vrp_time_limit_s,
+            span_coefficient=base.vrp_span_coefficient,
+            exact_max_targets=base.vrp_exact_max_targets,
+            gls_lambda=base.vrp_gls_lambda,
+            solver=cfg.solver)
+        # ⚠ 挂钟量,宿主机相关,**不进入仿真时间轴**(与 D15 对 solve_wall_s 的定性一致)
+        solve_wall_s = time.perf_counter() - _t0
     n_vrp_solves = 1
 
     # 阶段1 时长 = Leader 走完**整条折线**的时刻。多车道(boustrophedon)起不能再用
@@ -271,10 +289,21 @@ def run_twophase(cfg: Optional[TwoPhaseConfig] = None,
     timed_out = False
     t = 0.0
     while t <= cfg.max_mission_time_s + 1e-9:
+        # D28:阶段1 逐拍记"首次落入窗口"时刻(与 ① 同一定义)。纯旁路。
+        if not dispatched:
+            region = leader.window(win_cfg)
+            for j in np.flatnonzero(np.isnan(memo.first_seen_t_s)):
+                if window_contains_world(region, ds.targets_ned[j]):
+                    memo.mark_seen(int(j), t)
+
         # --- 阶段切换:Leader 走完测线的那一拍,把全局路线一次性下发 -------
         # ⚠ 严格串行的落点就在这里:在此之前 vehicles 的队列全空 ⇒ STATUS_IDLE,
         #   不可能有任何一拍是"Leader 在走 且 某台在観測"。
         if not dispatched and leader.finished:
+            if naive:
+                # 全局目标表 = 全部目标(与 exact 分支同一输入);从未被揭示者 FIFO 排最后。
+                routes = plan_naive(base.solver, starts, np.arange(n_t), ds.targets_ned,
+                                    ds.waypoint_id, memo, base.planner_seed)
             for i, r in enumerate(routes):
                 vehicles[i].assign([
                     QueueItem(wp_id=int(ds.waypoint_id[j]),
@@ -316,6 +345,8 @@ def run_twophase(cfg: Optional[TwoPhaseConfig] = None,
 
     if not dispatched:
         timed_out = True      # Leader 连测线都没走完 ⇒ 阶段2 从未开始
+    if routes is None:
+        routes = [[] for _ in starts]
 
     return TwoPhaseResult(
         cfg=cfg,
@@ -331,6 +362,8 @@ def run_twophase(cfg: Optional[TwoPhaseConfig] = None,
         t_survey_s=float(t_survey),
         n_vrp_solves=n_vrp_solves,
         leader_distance_total_m=float(leader.distance_m),
+        first_seen_t_s=memo.first_seen_t_s.copy(),
+        planner_owner=memo.owner.copy(),
         meta={"dt_s": dt, "solver": solver_used, "timed_out": timed_out,
               "solve_wall_s": float(solve_wall_s),
               "survey_line_length_m": float(mw.world.x_max_m),
@@ -355,6 +388,7 @@ def save_twophase_result(res: TwoPhaseResult, npz_path: str,
              vehicle_distance_m=res.vehicle_distance_m,
              visited_count=res.visited_count, visit_time_s=res.visit_time_s,
              visit_by=res.visit_by, waypoint_ids=res.waypoint_ids,
+             first_seen_t_s=res.first_seen_t_s, planner_owner=res.planner_owner,
              meta_json=np.array(json.dumps(res.meta, ensure_ascii=False)))
     base = os.path.splitext(npz_path)[0]
     with open(base + "_summary.json", "w", encoding="utf-8") as f:

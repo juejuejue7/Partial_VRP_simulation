@@ -14,9 +14,11 @@ from vrpsim.contracts.config import mothra_window_config
 from vrpsim.contracts.mission import MissionConfig
 from vrpsim.contracts.planner_memo import (ALL_SOLVERS, NAIVE_SOLVERS, OWNER_NONE,
                                            PlannerMemo)
+from vrpsim.contracts.twophase import TwoPhaseConfig
 from vrpsim.mission import run_mission
 from vrpsim.naive_planner import plan_naive, stable_owner
 from vrpsim.planner import plan_round
+from vrpsim.twophase import run_twophase
 from vrpsim.world import build_mothra_world
 
 
@@ -204,3 +206,45 @@ def test_exact_path_untouched_by_memo_and_seed(mw):
     np.testing.assert_array_equal(a.visit_time_s, b.visit_time_s)
     np.testing.assert_array_equal(a.follower_pos, b.follower_pos)
     assert (a.planner_owner == OWNER_NONE).all()
+
+
+@pytest.fixture(scope="module")
+def twophase_runs(mw):
+    return {s: run_twophase(TwoPhaseConfig(base=MissionConfig(solver=s,
+                                                              max_mission_time_s=40000.0)), mw)
+            for s in ("nearest", "random")}
+
+
+def test_twophase_nearest_is_east_split(twophase_runs, mw):
+    """spec §2.1:起点 (0,0)/(0,100) ⇒ nearest 退化为 East=50 m 一刀切。钉住,防误读为 bug。"""
+    r = twophase_runs["nearest"]
+    east = mw.dataset.targets_ned[:, 1]
+    assert np.all(r.planner_owner[east < 50.0] == 0)
+    assert np.all(r.planner_owner[east > 50.0] == 1)
+
+
+@pytest.mark.parametrize("solver", ["nearest", "random"])
+def test_twophase_naive_assigns_every_target(twophase_runs, solver):
+    r = twophase_runs[solver]
+    assert sorted(j for route in r.routes for j in route) == list(range(r.n_targets))
+    assert r.coverage == 1.0 and not r.meta["timed_out"]
+    assert r.meta["solver"] == solver and r.n_vrp_solves == 1
+
+
+def test_twophase_routes_are_fifo(twophase_runs):
+    r = twophase_runs["random"]
+    for route in r.routes:
+        keys = [(r.first_seen_t_s[j], int(r.waypoint_ids[j])) for j in route]
+        assert keys == sorted(keys)
+
+
+def test_twophase_first_seen_all_in_phase1(twophase_runs):
+    r = twophase_runs["nearest"]
+    assert np.isfinite(r.first_seen_t_s).all()
+    assert r.first_seen_t_s.max() <= r.t_survey_s + 1e-9
+
+
+def test_twophase_random_owner_matches_stable_hash(twophase_runs):
+    r = twophase_runs["random"]
+    for j, w in enumerate(r.waypoint_ids):
+        assert r.planner_owner[j] == stable_owner(0, int(w), 2)
