@@ -82,7 +82,10 @@ def main() -> int:
         write_metric_csv(rows, os.path.join(leaf_logs_dir, "ablation.csv"),
                          lead_cols=("run_id", "arch", "planner", "planner_seed", "scenario"),
                          scenarios=(SCENARIO_VRP, SCENARIO_TWOPHASE))
-    out = os.path.join(LOGS_DIR, "ablation", "exact_invariance.md")
+    # --only 只跑部分实例时不能覆盖全量的 exact_invariance.md(否则未跑到的实例会从报告里消失,
+    # 误读为"缺失=有问题");改写到 _partial 文件,全量报告保持只由完整批跑产生。
+    fname = "exact_invariance_partial.md" if args.only else "exact_invariance.md"
+    out = os.path.join(LOGS_DIR, "ablation", fname)
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write("# ① exact 逐位不变性(spec §6.1,硬性)\n\n| 实例 | 结果 |\n|---|---|\n")

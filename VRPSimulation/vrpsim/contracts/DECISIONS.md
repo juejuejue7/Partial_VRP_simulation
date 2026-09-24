@@ -1605,7 +1605,8 @@ D21 把 `vrp_time_limit_s` 定为 **30 s**，并且它是**一个字段被两个
 ### 朴素规划器语义
 - **粘滞**:目标首次出现在某轮池中时定 owner,之后永不改。实时调整是局部VRP 的特征,朴素规划器不享有。
 - nearest:owner = 此刻离它最近的 Follower(D11 解析推算位置;等距取 id 小)。
-- random:owner = blake2b(`f"{seed}:{waypoint_id}"`) mod n(不用内建 hash)。
+- random:owner = blake2b(`f"{seed}:{waypoint_id}"`,`digest_size=8`) 的 digest 按小端(little-endian)
+  转整数后 mod n(不用内建 hash)。
 - 每台序列 = 本轮池中本台 owner 的目标,按 `first_seen_t_s` 升序、平局按 waypoint_id 升序(FIFO)。
 - 架构机制(规划周期、握手、池定义、释放回池、截断、投影、Leader 等待)一律不动。
 - ② 阶段2 一次性分配,nearest 按起点 (0,0)/(0,100) ⇒ **退化为 East=50 m 切分**(二段式结构的直接推论,须写入论文;

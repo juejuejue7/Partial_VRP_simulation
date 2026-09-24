@@ -248,3 +248,21 @@ def test_twophase_random_owner_matches_stable_hash(twophase_runs):
     r = twophase_runs["random"]
     for j, w in enumerate(r.waypoint_ids):
         assert r.planner_owner[j] == stable_owner(0, int(w), 2)
+
+
+def test_first_seen_matches_across_architectures_before_leader_first_hold(
+        naive_runs, twophase_runs):
+    """spec §8.2-8(2026-09-25 最终审查勘误):`first_seen_t_s` 的口径一致不是
+    "② 与 first_seen_window 快照序号 × dt_s 一致"(该等价不成立,见 §2 勘误),
+    而是"② 中与 ① 同定义":在 ① Leader 首次停船之前被逐拍揭示的目标,
+    两架构记录的 first_seen_t_s 逐位相等(① 停船前两者的 Leader 轨迹/速度相同,
+    停船后 ① 继续等待、② 无停船语义,两者才可能分叉)。
+    """
+    r1 = naive_runs["nearest"]
+    r2 = twophase_runs["nearest"]
+    hold_idx = np.flatnonzero(r1.leader_holding)
+    idx = int(hold_idx[0]) if hold_idx.size else len(r1.t_s) - 1
+    t_hold = r1.t_s[idx]
+    mask = r1.first_seen_t_s < t_hold
+    assert mask.any()
+    np.testing.assert_array_equal(r1.first_seen_t_s[mask], r2.first_seen_t_s[mask])

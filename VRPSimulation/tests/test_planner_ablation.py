@@ -215,10 +215,12 @@ def test_summary_script_reports_per_planner_T_and_n_and_masks_unhealthy_baseline
               "t_complete_s": "", "fleet_distance_m": 2000.0, "max_distance_m": 800.0,
               "load_imbalance_time_frac": 0.15,
               "coverage": (1.0, 1.0, 0.5)[i], "timed_out": False}
-        # ④ⁿ³:全部健康,数值仅为让非比例指标的 decompose 不炸,不参与断言。
+        # ④ⁿ³:全部健康。max_distance_m 故意设为 300.0(< vrp 侧恒定的 500.0),
+        # 让 T = m(④ⁿ³) − m(①,exact) < 0,覆盖修复裁决 2(a)的 "—(T<0)" 呈现分支;
+        # 其余指标数值仅为让 decompose 不炸,不参与断言。
         ad = {"run_id": "adaptive_n3", "t_per_target_s": (200.0, 202.0, 204.0)[i],
               "t_complete_s": (300.0, 302.0, 304.0)[i], "fleet_distance_m": 2500.0,
-              "max_distance_m": 900.0, "load_imbalance_time_frac": 0.2,
+              "max_distance_m": 300.0, "load_imbalance_time_frac": 0.2,
               "coverage": 1.0, "timed_out": False}
         _write(str(tmp_path / "arms" / leaf / "arms_compare.csv"), arms_fields, [lm, ad])
 
@@ -242,3 +244,28 @@ def test_summary_script_reports_per_planner_T_and_n_and_masks_unhealthy_baseline
     assert "— / — / +21.0 / — (n=2)" in text
     assert "— / — / +30.0 / — (n=1)" in text
     assert "— / — / +48.0 / — (n=1)" in text
+
+    # 修复裁决 2(a):`max_distance_m` 分解表里,④ⁿ³ 基线(300.0)比 ① exact(500.0)侧还小,
+    # T = 300 − 500 = −200 < 0 ⇒ 占比列不许显示百分比,须显示 "—(T<0)"(T/A/P 绝对量仍照常打印)。
+    assert "—(T<0)" in text
+    assert "-200.0 / -200.0 / +0.0 / —(T<0) (n=3)" in text   # greedy: 3 个假实例全健康
+    assert "-200.0 / -200.0 / +0.0 / —(T<0) (n=2)" in text   # nearest/random 各排除 1 个不健康实例
+
+    # 修复裁决 2(d):§④ 机械判定 —— 本例 greedy/random 在全部 4 个鲁棒性指标上
+    # 要么同为 wins<losses、要么同为平局(0/0),两种情形都不满足"均为 wins>losses",
+    # 故全部 4 行都应判"不成立"。
+    assert "## ④ §5.5 判据(机械判定)" in text
+    assert "nearest 不单独作证" in text
+    assert "| `t_per_target_s` | wins<losses(0/3) | wins<losses(0/2) | ① 更鲁棒:不成立 |" in text
+    assert "| `fleet_distance_m` | 平(0/0) | 平(0/0) | ① 更鲁棒:不成立 |" in text
+    assert "① 更鲁棒:成立" not in text
+
+    # 修复裁决 2(b)+(c):鲁棒性表新增"配对差中位"列;表下footnote 提醒退化比对
+    # 含固定开销架构(② 阶段1 探査时长)有利,须对照 §② 析因绝对量阅读。
+    assert "配对差中位 D(①)−D(②)" in text
+    assert "退化比口径对含与规划器无关固定开销的架构有利" in text
+
+    # 修复裁决 3:② exact 本批次值与实验2 落盘值的比较结果写入同一条脚注,
+    # 且保留既有的"约 2%(R26 ⑦)"已知上限说法;本假数据没有 arms_compare.csv 的
+    # "twophase" 行(只造了 lawnmower/adaptive_n3),函数据实回报 0/0,不伪造。
+    assert "本批次 ② exact 与实验2 t_complete_s 相同 0/0,最大相对差 0.00%(约 2%(R26 ⑦)为已知上限)。" in text

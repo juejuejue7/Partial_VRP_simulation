@@ -71,6 +71,37 @@ def _scen(leaf: str) -> str:
     return leaf.split("_seed")[0]
 
 
+def _twophase_exact_vs_arms2():
+    """② exact 本批次重跑值 vs 实验2 落盘值(修复裁决 3):
+
+    比较每个 leaf 的 `ablation.csv` 里 `twophase_exact` 行的 `t_complete_s`
+    与 `arms/<leaf>/arms_compare.csv` 里 `twophase` 行的 `t_complete_s`。
+    返回 (相同数, 参与比较数, 最大相对差)。数据缺失的 leaf 不计入比较数(不伪造)。
+    """
+    same = 0
+    n = 0
+    max_rel = 0.0
+    for _, _, leaf in ablation.INSTANCES:
+        ab_path = os.path.join(LOGS_DIR, "ablation", leaf, "ablation.csv")
+        arms_path = os.path.join(LOGS_DIR, "arms", leaf, "arms_compare.csv")
+        if not (os.path.exists(ab_path) and os.path.exists(arms_path)):
+            continue
+        ab_rows = {r["run_id"]: r for r in _read_csv(ab_path)}
+        arms_rows = {r["run_id"]: r for r in _read_csv(arms_path)}
+        if "twophase_exact" not in ab_rows or "twophase" not in arms_rows:
+            continue
+        a = _f(ab_rows["twophase_exact"].get("t_complete_s", ""))
+        b = _f(arms_rows["twophase"].get("t_complete_s", ""))
+        if not (np.isfinite(a) and np.isfinite(b)):
+            continue
+        n += 1
+        if a == b:
+            same += 1
+        if b != 0:
+            max_rel = max(max_rel, abs(a - b) / abs(b))
+    return same, n, max_rel
+
+
 def _fmt(v: Optional[float], frac: bool) -> str:
     if v is None or not np.isfinite(v):
         return "—"
@@ -124,8 +155,14 @@ def main() -> None:
                                            mean(leaves, lambda l: cells[l][("vrp", "exact")][m]),
                                            mean(leaves, lambda l: cells[l][("vrp", p)][m]),
                                            fraction=frac)
-                    sh = ("—" if d.share is None or not np.isfinite(d.share)
-                          else f"{d.share:.0%}")
+                    # 修复裁决 2(a):T<0 时不展示占比百分比(占比在 T 变号处不连续、易被误读
+                    # 为"规划器贡献超过 100%"这类无意义数字),只保留 T/A/P 的绝对量。
+                    if d.total < 0:
+                        sh = "—(T<0)"
+                    elif d.share is None or not np.isfinite(d.share):
+                        sh = "—"
+                    else:
+                        sh = f"{d.share:.0%}"
                     cols.append(f"{_fmt(d.total, frac)} / {_fmt(d.arch, frac)} / "
                                f"{_fmt(d.planner, frac)} / {sh} (n={len(leaves)})")
                 out.append(f"| {s} | {label} | " + " | ".join(cols) + " |")
@@ -157,8 +194,9 @@ def main() -> None:
     out.append("## ③ 鲁棒性:退化比 D = m(arch,p)/m(arch,exact),成对符号检验(18 实例)\n")
     out.append("wins = D(①,p) < D(②,p)。结论须 greedy 与 random 方向一致(nearest 在 ② 退化为 East 切分,不单独作证)。"
                "② exact 自带约 2% OR-Tools 挂钟噪声(R26 ⑦)。\n")
-    out.append("| 指标 | 规划器 | wins | losses | ties | p 值 | D(①) 中位 | D(②) 中位 |")
-    out.append("|---|---|---|---|---|---|---|---|")
+    out.append("| 指标 | 规划器 | wins | losses | ties | p 值 | D(①) 中位 | D(②) 中位 | 配对差中位 D(①)−D(②) |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
+    directions: Dict = {}   # (metric, planner) -> (wins, losses),供下面 §④ 机械判定复用
     for m in ablation.ROBUSTNESS_METRICS:
         for p in NAIVE:
             need = [("vrp", "exact"), ("vrp", p), ("twophase", "exact"), ("twophase", p)]
@@ -166,10 +204,35 @@ def main() -> None:
             d1 = [cells[l][("vrp", p)][m] / cells[l][("vrp", "exact")][m] for l in leaves]
             d2 = [cells[l][("twophase", p)][m] / cells[l][("twophase", "exact")][m] for l in leaves]
             r = ablation.sign_test(d1, d2)
+            directions[(m, p)] = (r["wins"], r["losses"])
+            pair_diff_median = float(np.median(np.asarray(d1) - np.asarray(d2))) if d1 else float("nan")
             out.append(f"| `{m}` | {p} | {r['wins']} | {r['losses']} | {r['ties']} | "
-                       f"{r['p_value']:.4f} | {np.median(d1):.3f} | {np.median(d2):.3f} |")
+                       f"{r['p_value']:.4f} | {np.median(d1):.3f} | {np.median(d2):.3f} | "
+                       f"{pair_diff_median:+.3f} |")
     out.append("")
-    out.append("⚠ ② exact 本批次重跑,与 `logs/arms_summary.md` 的差异来自 OR-Tools 挂钟预算(R26 ⑦),非本次改动。\n")
+    out.append("⚠ 退化比口径对含与规划器无关固定开销的架构有利(② 分母含阶段1 探査时长),"
+               "必须与 §② 析因的绝对量对照阅读。\n")
+    same, n_cmp, max_rel = _twophase_exact_vs_arms2()
+    out.append(f"⚠ ② exact 本批次重跑,与 `logs/arms_summary.md` 的差异来自 OR-Tools 挂钟预算(R26 ⑦),非本次改动;"
+               f"本批次 ② exact 与实验2 t_complete_s 相同 {same}/{n_cmp},最大相对差 {max_rel:.2%}"
+               f"(约 2%(R26 ⑦)为已知上限)。\n")
+
+    # ---- ④ §5.5 判据(机械判定) ----
+    out.append("## ④ §5.5 判据(机械判定)\n")
+    out.append("nearest 不单独作证(§2.1:② 中退化为 East=50 m 切分)。判据(spec §5.5-1):"
+               "greedy 与 random 的 wins/losses 方向须一致,且均为 wins>losses,才算「① 更鲁棒」成立。\n")
+    out.append("| 指标 | greedy 方向(wins/losses) | random 方向(wins/losses) | 判定 |")
+    out.append("|---|---|---|---|")
+    for m in ablation.ROBUSTNESS_METRICS:
+        def _dir(p):
+            w, l = directions[(m, p)]
+            tag = "wins>losses" if w > l else ("wins<losses" if w < l else "平")
+            return tag, w, l
+        gt, gw, gl = _dir("greedy")
+        rt, rw, rl = _dir("random")
+        verdict = "① 更鲁棒:成立" if gt == "wins>losses" and rt == "wins>losses" else "① 更鲁棒:不成立"
+        out.append(f"| `{m}` | {gt}({gw}/{gl}) | {rt}({rw}/{rl}) | {verdict} |")
+    out.append("")
 
     path = os.path.join(LOGS_DIR, "planner_ablation_summary.md")
     with open(path, "w", encoding="utf-8") as f:

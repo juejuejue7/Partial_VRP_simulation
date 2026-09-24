@@ -55,10 +55,12 @@ nearest 会变成"滚动最近"(已不朴素)。故:
 4. **`first_seen_t_s` 定义(两架构同一物理事件)**:目标**首次落入 Leader 窗口**的仿真时刻,
    由循环**逐拍**(每个 `dt_s`)记录。
    - ①:`run_mission` 每拍判定,与规划器无关(exact/greedy 下同样记录,纯诊断,不影响其行为)。
-   - ②:阶段1 期间同样逐拍记录(或等价地由 `windows.first_seen_window` 的快照序号 × `dt_s` 得出;
-     阶段1 Leader 匀速不停船,序号序即时间序)。
+   - ②:阶段1 期间同样逐拍记录。
    - 采用逐拍而非"首次入池的规划轮":后者粒度为 15 s,同轮进入的多个目标只能按 id 打平,
      与 ② 的逐拍粒度不一致。
+   > 勘误(2026-09-25,最终审查):此前声称"或等价地由 `windows.first_seen_window` 的快照序号 × `dt_s`
+   > 得出"——该等价不成立,已删除:`enumerate_windows` 按 `advance_threshold` 锚点取快照且只走单车道,
+   > 不等于逐拍。见 §8.2-8。
 
 ### 2.1 ② 中 nearest 的已知退化(必须写入论文)
 
@@ -225,7 +227,7 @@ exact 与 greedy 的代码路径不改一行;`first_seen_t_s` 记录是纯旁路
    跨进程逐位复现(不依赖 `PYTHONHASHSEED`);5 个种子下的归属不全相同。
 7. **FIFO**:每台序列按 `first_seen_t_s` 升序、平局按 `waypoint_id` 升序;截断与投影逻辑不变。
 8. **口径一致**:`first_seen_t_s` = 目标首次落入 Leader 窗口的仿真时刻;
-   ② 中与 `first_seen_window` 快照序号 × `dt_s` 一致。
+   ② 中与 ① 同定义:在 ① Leader 首次停船之前被揭示的目标,两架构 first_seen_t_s 逐位相等。
 9. **② nearest**:起点 `(0,0)/(0,100)` 下等价于按 East = 50 m 切分(钉住 §2.1,防误读为 bug)。
 10. `Assignment.solver` 如实记录 `nearest` / `random`;`solver ∈ {nearest, random}` 且 `memo is None` 抛 `ValueError`。
 
