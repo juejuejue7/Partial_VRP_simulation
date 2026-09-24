@@ -8,10 +8,16 @@ import sys
 import numpy as np
 import pytest
 
+from msim.geometry.window import window_contains_world
+
+from vrpsim.contracts.config import mothra_window_config
 from vrpsim.contracts.mission import MissionConfig
 from vrpsim.contracts.planner_memo import (ALL_SOLVERS, NAIVE_SOLVERS, OWNER_NONE,
                                            PlannerMemo)
+from vrpsim.mission import run_mission
 from vrpsim.naive_planner import plan_naive, stable_owner
+from vrpsim.planner import plan_round
+from vrpsim.world import build_mothra_world
 
 
 def test_memo_empty_and_mark_seen_only_first_time():
@@ -114,3 +120,87 @@ def test_plan_naive_rejects_non_naive_solver():
     with pytest.raises(ValueError):
         plan_naive("exact", _STARTS, np.array([0]), np.zeros((1, 2)), np.array([1]),
                    _memo([0.0]), 0)
+
+
+@pytest.fixture(scope="module")
+def mw():
+    return build_mothra_world()
+
+
+@pytest.fixture(scope="module")
+def naive_runs(mw):
+    return {s: run_mission(MissionConfig(solver=s, max_mission_time_s=40000.0), mw)
+            for s in ("nearest", "random")}
+
+
+def test_plan_round_naive_requires_memo(mw):
+    cfg = MissionConfig(solver="nearest")
+    with pytest.raises(ValueError):
+        plan_round(t_plan_s=0.0, t_deliver_s=0.0, follower_positions=_STARTS,
+                   targets_ned=mw.dataset.targets_ned, waypoint_ids=mw.dataset.waypoint_id,
+                   region=None, visited=[False] * mw.dataset.n,
+                   occupied=[-1] * mw.dataset.n, world_east_max_m=100.0, cfg=cfg)
+
+
+@pytest.mark.parametrize("solver", ["nearest", "random"])
+def test_mission_naive_completes_and_records_solver(naive_runs, solver):
+    r = naive_runs[solver]
+    assert r.coverage == 1.0 and not r.meta["timed_out"]
+    used = {pr.solver for pr in r.plan_rounds} - {"trivial"}
+    assert used == {solver}
+    assert {a.solver for a in r.assignments if a.n_real} == {solver}
+
+
+@pytest.mark.parametrize("solver", ["nearest", "random"])
+def test_mission_owner_sticky_across_rounds(naive_runs, solver):
+    """每个 waypoint 在所有 Assignment 里只出现在同一台名下(跨截断与释放回池)。"""
+    r = naive_runs[solver]
+    seen = {}
+    for a in r.assignments:
+        for w in a.wp_ids:
+            assert seen.setdefault(w, a.follower_id) == a.follower_id, (w, seen[w], a.follower_id)
+    id_to_idx = {int(w): j for j, w in enumerate(r.waypoint_ids)}
+    for w, f in seen.items():
+        assert r.planner_owner[id_to_idx[w]] == f
+        assert r.visit_by[id_to_idx[w]] == f
+
+
+def test_mission_random_owner_matches_stable_hash(naive_runs):
+    r = naive_runs["random"]
+    for j, w in enumerate(r.waypoint_ids):
+        assert r.planner_owner[j] == stable_owner(0, int(w), 2)
+
+
+def test_mission_fifo_order_within_assignment(naive_runs):
+    r = naive_runs["nearest"]
+    id_to_idx = {int(w): j for j, w in enumerate(r.waypoint_ids)}
+    for a in r.assignments:
+        keys = [(r.first_seen_t_s[id_to_idx[w]], w) for w in a.wp_ids]
+        assert keys == sorted(keys)
+
+
+def test_first_seen_is_first_tick_inside_leader_window(naive_runs, mw):
+    """spec §8.2-8:first_seen_t_s = 目标首次落入 Leader 窗口的时刻(用落盘的 Leader 位姿重建窗口)。"""
+    from msim.geometry.window import get_window
+
+    r = naive_runs["nearest"]
+    cfg = MissionConfig()
+    wc = mothra_window_config(look_back_m=cfg.window_look_back_m, width_m=cfg.window_width_m)
+    first = np.full(mw.dataset.n, np.nan)
+    for k, t in enumerate(r.t_s):
+        # Pose = [x_N, y_E, psi](msim/contracts/types);同 viz.sweep_times 的重建口径
+        reg = get_window(np.array([r.leader_north_m[k], r.leader_east_m[k],
+                                   r.leader_psi[k]], dtype=float), wc)
+        for j in np.flatnonzero(np.isnan(first)):
+            if window_contains_world(reg, mw.dataset.targets_ned[j]):
+                first[j] = t
+    np.testing.assert_array_equal(first, r.first_seen_t_s)
+
+
+def test_exact_path_untouched_by_memo_and_seed(mw):
+    """exact 下 planner_seed 被忽略:两个种子逐位相同。"""
+    a = run_mission(MissionConfig(planner_seed=0), mw)
+    b = run_mission(MissionConfig(planner_seed=4), mw)
+    np.testing.assert_array_equal(a.visit_time_s, b.visit_time_s)
+    np.testing.assert_array_equal(a.follower_pos, b.follower_pos)
+    assert (a.planner_owner == OWNER_NONE).all()

@@ -28,6 +28,8 @@ from msim.contracts.types import FLOAT
 from msim.geometry.window import window_contains_world
 
 from .contracts.mission import WP_NONE, Assignment, MissionConfig
+from .contracts.planner_memo import NAIVE_SOLVERS, PlannerMemo
+from .naive_planner import plan_naive
 
 __all__ = ["available_pool", "project_to_window_front",
            "project_to_window_front_multi", "solve_minmax_vrp_from", "plan_round"]
@@ -423,7 +425,8 @@ def plan_round(*, t_plan_s: float, t_deliver_s: float,
                region: WindowRegion, visited: Sequence[bool],
                occupied: Sequence[int], world_east_max_m: float,
                cfg: MissionConfig,
-               world_north_max_m: Optional[float] = None) -> Tuple[List[Assignment], float]:
+               world_north_max_m: Optional[float] = None,
+               memo: Optional[PlannerMemo] = None) -> Tuple[List[Assignment], float]:
     """一轮联合规划:**一次**解出全部 Follower 的序列。
 
     步骤(规格 §4,D15 时序):
@@ -443,7 +446,13 @@ def plan_round(*, t_plan_s: float, t_deliver_s: float,
 
     返回 `(每台一个 Assignment, 求解实测挂钟秒数)`。
     ⚠ 挂钟耗时只是诊断量,**不进入仿真时间轴**(仿真侧的余量是 `cfg.plan_solve_s`)。
+
+    `memo`(D28,实验3):仅 `cfg.solver ∈ {nearest, random}` 时使用 —— 粘滞归属 + FIFO,
+    见 `naive_planner.py`。exact / ortools / greedy 完全不读它,代码路径与改动前一致。
     """
+    naive = cfg.solver in NAIVE_SOLVERS
+    if naive and memo is None:
+        raise ValueError(f"solver={cfg.solver!r} 需要 PlannerMemo(D28),不静默退化")
     starts = [np.asarray(p, dtype=FLOAT).reshape(2) for p in follower_positions]
     pool = available_pool(targets_ned, region, visited=visited, occupied=occupied,
                           cfg=cfg)
@@ -453,13 +462,18 @@ def plan_round(*, t_plan_s: float, t_deliver_s: float,
     solve_wall_s = 0.0
     if pool.size:
         t0 = time.perf_counter()
-        routes, solver_used = solve_minmax_vrp_from(
-            starts, [targets_ned[j] for j in pool],
-            time_limit_s=cfg.vrp_time_limit_s,
-            span_coefficient=cfg.vrp_span_coefficient,
-            exact_max_targets=cfg.vrp_exact_max_targets,
-            gls_lambda=cfg.vrp_gls_lambda,
-            solver=cfg.solver)
+        if naive:
+            routes = plan_naive(cfg.solver, starts, pool, targets_ned, waypoint_ids,
+                                memo, cfg.planner_seed)
+            solver_used = cfg.solver
+        else:
+            routes, solver_used = solve_minmax_vrp_from(
+                starts, [targets_ned[j] for j in pool],
+                time_limit_s=cfg.vrp_time_limit_s,
+                span_coefficient=cfg.vrp_span_coefficient,
+                exact_max_targets=cfg.vrp_exact_max_targets,
+                gls_lambda=cfg.vrp_gls_lambda,
+                solver=cfg.solver)
         solve_wall_s = time.perf_counter() - t0
 
     pool_ids = tuple(int(waypoint_ids[j]) for j in pool)

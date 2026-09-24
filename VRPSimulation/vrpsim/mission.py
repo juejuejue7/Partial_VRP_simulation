@@ -25,6 +25,7 @@ from msim.contracts.types import FLOAT
 
 from .agents import Follower, Leader, QueueItem
 from .contracts.config import mothra_window_config
+from .contracts.planner_memo import OWNER_NONE, PlannerMemo
 from msim.geometry.window import window_contains_world
 
 from .contracts.mission import (HOLD_ENDANGERED, HOLD_LAGGING, HOLD_NONE,
@@ -187,6 +188,12 @@ class MissionResult:
     #  n_projection, solve_wall_s, forced_final]
     plan_stats: np.ndarray = field(
         default_factory=lambda: np.zeros((0, 9), dtype=FLOAT))
+    # --- 实验3(D28)-----------------------------------------------------
+    # 首次落入 Leader 窗口的时刻(逐拍,所有规划器都记,纯旁路)与朴素规划器的粘滞归属。
+    first_seen_t_s: np.ndarray = field(
+        default_factory=lambda: np.zeros(0, dtype=FLOAT))
+    planner_owner: np.ndarray = field(
+        default_factory=lambda: np.zeros(0, dtype=np.int32))
     meta: Dict[str, Any] = field(default_factory=dict)
 
     # --- 摘要 -----------------------------------------------------------
@@ -553,6 +560,7 @@ def run_mission(cfg: Optional[MissionConfig] = None,
     id_to_idx = {int(w): j for j, w in enumerate(ds.waypoint_id)}
 
     tracker = LeaderTracker(cfg)                       # Leader 侧的队友认知,唯一入口
+    memo = PlannerMemo.empty(n_t)                      # D28:粘滞记忆,本循环独占
     assignments: List[Assignment] = []
     requests: List[FollowerRequest] = []
     plan_rounds: List[PlanRound] = []
@@ -583,6 +591,10 @@ def run_mission(cfg: Optional[MissionConfig] = None,
         # 影子与仿真时钟**逐拍同步**:Leader 的停船判据要用它,不能超前也不能滞后。
         tracker.advance_to(t)
         region = leader.window(win_cfg)
+        # D28:逐拍记"首次落入窗口"时刻。纯旁路 —— 不读、不改任何既有状态。
+        for j in np.flatnonzero(np.isnan(memo.first_seen_t_s)):
+            if window_contains_world(region, ds.targets_ned[j]):
+                memo.mark_seen(int(j), t)
         # 窗口矩形在 North 上的真实跨度(仅供记录/出图;判后沿一律走 `along_back_m`,
         # 见 `_hold_reason`)。南行时后沿在 Leader 北侧、横移段则由窗口**宽度**定,
         # 都由 `window_north_span` 按 psi 统一算出。
@@ -649,7 +661,7 @@ def run_mission(cfg: Optional[MissionConfig] = None,
                 targets_ned=ds.targets_ned, waypoint_ids=ds.waypoint_id,
                 region=region, visited=seen, occupied=occupied,
                 world_east_max_m=mw.world.y_max_m, cfg=cfg,
-                world_north_max_m=mw.world.x_max_m)
+                world_north_max_m=mw.world.x_max_m, memo=memo)
             assignments.extend(asgs)
             plan_rounds.append(PlanRound(
                 round_idx=round_idx, t_start_s=float(t),
@@ -803,6 +815,8 @@ def run_mission(cfg: Optional[MissionConfig] = None,
               float(r.forced_final)] for r in plan_rounds],
             dtype=FLOAT).reshape(-1, 9) if plan_rounds
             else np.zeros((0, 9), dtype=FLOAT)),
+        first_seen_t_s=memo.first_seen_t_s.copy(),
+        planner_owner=memo.owner.copy(),
         meta={"world": mw.meta, "window": {"look_back_m": win_cfg.look_back_m,
                                            "width_m": win_cfg.width_m},
               "dt_s": dt, "n_followers": n_f, "max_sequence_len": cfg.max_sequence_len,
@@ -925,6 +939,7 @@ def save_result(res: MissionResult, npz_path: str, *, also_csv: bool = True) -> 
              leader_holding=res.leader_holding,
              leader_hold_reason=res.leader_hold_reason,
              comm_events=res.comm_events, plan_stats=res.plan_stats,
+             first_seen_t_s=res.first_seen_t_s, planner_owner=res.planner_owner,
              meta_json=np.array(json.dumps(res.meta, ensure_ascii=False)))
 
     base = os.path.splitext(npz_path)[0]

@@ -56,3 +56,23 @@ def test_exact_fingerprint_fixture_covers_all_instances():
     assert sorted(fx) == sorted(leaf for _, _, leaf in ablation.INSTANCES)
     for leaf, fp in fx.items():
         assert {"visit_time_s", "plan_stats", "meta_json", "assignments_json"} <= set(fp), leaf
+
+
+_DATA_OK = os.path.isdir(os.path.join(os.path.dirname(ablation.FINGERPRINT_FIXTURE),
+                                      "..", "..", "data", "scenarios", "synth", "S5b"))
+
+
+@pytest.mark.skipif(not _DATA_OK, reason="data/ 未落盘(.gitignore)")
+@pytest.mark.parametrize("spec_id,leaf", [("S5b", "S5b_seed0"), ("S0", "S0_seed0")])
+def test_exact_bitwise_matches_experiment_2(tmp_path, spec_id, leaf):
+    """spec §6.1 硬性:① exact 与实验2 落盘逐位相同(18 实例全量在脚本 21 里验)。"""
+    from vrpsim.contracts.mission import MissionConfig
+    from vrpsim.mission import run_mission, save_result
+
+    with open(ablation.FINGERPRINT_FIXTURE, encoding="utf-8") as f:
+        base = json.load(f)[leaf]
+    res = run_mission(MissionConfig(max_mission_time_s=40000.0),
+                      ablation.load_instance_world(spec_id, 0))
+    p = str(tmp_path / "mission.npz")
+    save_result(res, p)
+    assert ablation.compare_fingerprints(base, ablation.mission_fingerprint(p)) == []
