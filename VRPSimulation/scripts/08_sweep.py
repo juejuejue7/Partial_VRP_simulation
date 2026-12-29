@@ -74,6 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--usbl-period", type=float, default=d.usbl_period_s,
                     help="USBL 定位周期 [s],**不参与排列**,固定住才能看清规划周期的效应")
     ap.add_argument("--dwell", type=float, default=d.dwell_time_s)
+    ap.add_argument("--no-proj-dwell", action="store_true",
+                    help="dwell_at_projection=False:Follower 到投影点不停留(与 Rerun_noProjDwell 口径一致)")
     ap.add_argument("--solver", choices=("exact", "ortools", "greedy"),
                     default=d.solver,
                     help="求解器口径(D21):exact=小规模池走 Held-Karp 精确最优、超阈值退 ortools;ortools=一律元启发式(消融对照);greedy=确定性贪心")
@@ -260,6 +262,9 @@ def write_run_log(path: str, rid: str, rec: Dict[str, Any], args) -> None:
         f.write(f"等待策略 {'开' if rec['wait'] else '关'} / "
                 f"规划周期 {rec['plan_period_s']} s / "
                 f"USBL 周期 {rec['usbl_period_s']} s / 求解器 {args.solver}\n")
+        f.write(f"投影点停留 dwell_at_projection={not getattr(args, 'no_proj_dwell', False)}"
+                "(⚠ 下方重跑命令不含此开关;本组须用 08_sweep.py --no-proj-dwell 复现)\n"
+                if getattr(args, "no_proj_dwell", False) else "")
         f.write(f"时间参照 {met.get('t_mission_reference_s', float('nan')):.1f} s\n\n")
         f.write("# 重跑本组:\n")
         f.write(mission_command(row, args, logs_rel) + "\n\n")
@@ -511,6 +516,9 @@ def main() -> None:
             usbl_period_s=args.usbl_period, plan_period_s=T,
             leader_wait_on_lagging_follower=wait,
             leader_wait_on_endangered_target=wait,
+            # 判据 D(2026-08-25 新增)晚于实验A;"wait off"= 完全无节奏控制,须一并关
+            leader_wait_on_turnaround=wait,
+            dwell_at_projection=not args.no_proj_dwell,
             solver=args.solver, vrp_time_limit_s=args.vrp_time_limit,
             global_vrp_time_limit_s=args.global_vrp_time_limit,
             max_mission_time_s=args.max_time)

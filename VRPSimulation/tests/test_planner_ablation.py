@@ -152,7 +152,7 @@ def test_summary_script_reports_per_planner_T_and_n_and_masks_unhealthy_baseline
     3) 占比不可求(分母来自缺失基线导致的 NaN,而非 |T| 过小的 None)时,
        以前会打印成 "nan%",现在要跟 T/A 一样显示 "—"。
 
-    用 tmp_path 搭一棵假的 `logs/{ablation,arms}/<leaf>/*.csv`,monkeypatch 脚本的
+    用 tmp_path 搭一棵假的 `logs/{ablation,Exp2}/<leaf>/*.csv`,monkeypatch 脚本的
     `LOGS_DIR` 与 `ablation.INSTANCES`,不依赖 288 次批跑的真实数据。
     """
     SCR = _load_script("22_summarise_planner_ablation.py")
@@ -222,7 +222,7 @@ def test_summary_script_reports_per_planner_T_and_n_and_masks_unhealthy_baseline
               "t_complete_s": (300.0, 302.0, 304.0)[i], "fleet_distance_m": 2500.0,
               "max_distance_m": 300.0, "load_imbalance_time_frac": 0.2,
               "coverage": 1.0, "timed_out": False}
-        _write(str(tmp_path / "arms" / leaf / "arms_compare.csv"), arms_fields, [lm, ad])
+        _write(str(tmp_path / "Exp2" / leaf / "arms_compare.csv"), arms_fields, [lm, ad])
 
     monkeypatch.setattr(SCR, "LOGS_DIR", str(tmp_path))
     monkeypatch.setattr(ablation, "INSTANCES", fake_instances)

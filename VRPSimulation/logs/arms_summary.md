@@ -1,4 +1,4 @@
-# 18 実例(6 场景 × seed)x 5 臂 対比総合（2026-09-11）
+# 18 実例(6 场景 × seed)x 5 臂 対比総合（2026-12-10）
 
 被比较的五臂（`17_compare_arms.py` 头部注释的编成表）：
 
@@ -10,7 +10,7 @@
 | `adaptive_n1` | AdaptiveConfig(base=..., n=1) | 1 台同质,既探又観 |
 | `adaptive_n3` | AdaptiveConfig(base=..., n=3) | 3 台同质,North 分段无协调 |
 
-数据源：`logs/arms/<场景>_seed<k>/arms_compare.{csv,md}`（`17_compare_arms.py` 逐实例产出），本表由 `18_summarise_arms.py`横向拼接，**不重算任何指标**（切换成本三件套除外——那三个量本身就没有`MetricSpec`，只在 md 脚注里存在文字，此处只是把已经算好的数字读回来，见下方脚本内 `_SWITCH_RE` 的注释）。
+数据源：`logs/Exp2/<场景>_seed<k>/arms_compare.{csv,md}`（`17_compare_arms.py` 逐实例产出），本表由 `18_summarise_arms.py`横向拼接，**不重算任何指标**（切换成本三件套除外——那三个量本身就没有`MetricSpec`，只在 md 脚注里存在文字，此处只是把已经算好的数字读回来，见下方脚本内 `_SWITCH_RE` 的注释）。
 
 ## ⓪ 场景画像与 18 趟健康检查
 

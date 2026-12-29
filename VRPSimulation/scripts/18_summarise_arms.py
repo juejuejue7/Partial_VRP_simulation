@@ -5,10 +5,10 @@
 `11_compare_all_scenarios.py` と同じ原則:**横向拼接、不重算任何指标**。
 本脚本の入力は 2 種類だけ:
 
-  1. `logs/arms/<scenario>_seed<k>/arms_compare.csv`
+  1. `logs/Exp2/<scenario>_seed<k>/arms_compare.csv`
      —— `17_compare_arms.py` が実際に走らせて出した数字。跨方法の効率/稼働率/
         移動効率などは全部ここから**そのまま**読む。
-  2. `logs/arms/<scenario>_seed<k>/arms_compare.md`
+  2. `logs/Exp2/<scenario>_seed<k>/arms_compare.md`
      —— `duty_switch_frac` / `n_excursions` / `switch_time_total_s` の 3 つは
         `contracts/metrics.py` に `MetricSpec` を持たない(R19 裁決,17 の頭部
         コメント参照)ため CSV に出てこない。唯一の落盤先が
@@ -18,7 +18,7 @@
 場景画像(目標数/面积/密度/車道数/簇数)は 11 と同じやり方で world から**直接**
 現算する —— これは仿真结果の再计算ではなく场景定义そのものの幾何量。
 
-入力: `logs/arms/<S>_seed<k>/{arms_compare.csv,arms_compare.md}`
+入力: `logs/Exp2/<S>_seed<k>/{arms_compare.csv,arms_compare.md}`
       (S in {S0,S1,S2,S3,S5a,S5b}; S0/S5a/S5b は seed 0 のみ、S1/S2/S3 は 0-4)
 出力: `logs/arms_summary.md`
 
@@ -47,7 +47,7 @@ from vrpsim.windows import leader_track  # noqa: E402
 from vrpsim.world import load_world  # noqa: E402
 
 LOGS_DIR = os.path.join(os.path.dirname(DEFAULT_DATA_DIR), "logs")
-ARMS_DIR = os.path.join(LOGS_DIR, "arms")
+ARMS_DIR = os.path.join(LOGS_DIR, "Exp2")
 OUT_MD = os.path.join(LOGS_DIR, "arms_summary.md")
 
 ARM_ORDER: Tuple[str, ...] = ("vrp", "twophase", "lawnmower", "adaptive_n1", "adaptive_n3")
@@ -580,7 +580,7 @@ def main() -> None:
     print("| `adaptive_n1` | AdaptiveConfig(base=..., n=1) | 1 台同质,既探又観 |", file=buf)
     print("| `adaptive_n3` | AdaptiveConfig(base=..., n=3) | 3 台同质,North 分段无协调 |",
           file=buf)
-    print("\n数据源：`logs/arms/<场景>_seed<k>/arms_compare.{csv,md}`"
+    print("\n数据源：`logs/Exp2/<场景>_seed<k>/arms_compare.{csv,md}`"
           "（`17_compare_arms.py` 逐实例产出），本表由 `18_summarise_arms.py`"
           "横向拼接，**不重算任何指标**（切换成本三件套除外——那三个量本身就没有"
           "`MetricSpec`，只在 md 脚注里存在文字，此处只是把已经算好的数字读回来，"

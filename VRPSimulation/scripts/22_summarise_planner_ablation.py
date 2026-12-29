@@ -3,7 +3,7 @@
 """22 — 実験3 汇总:健康表 / 分解表(vs ③ ④ⁿ³)/ 2×2 析因(vs ②)/ 鲁棒性符号检验。
 
 输入: logs/ablation/<leaf>/ablation.csv(21 产出)
-      logs/arms/<leaf>/arms_compare.csv 的 lawnmower / adaptive_n3 行(实验2,不重跑)
+      logs/Exp2/<leaf>/arms_compare.csv 的 lawnmower / adaptive_n3 行(实验2,不重跑)
 输出: logs/planner_ablation_summary.md
 口径全部在 vrpsim/ablation.py(spec §5),本脚本不新造任何口径。
 """
@@ -59,7 +59,7 @@ def load_cells():
         for key, rs in acc.items():
             cells[leaf][key] = {m: float(np.mean([_f(r[m]) for r in rs])) for m in ablation.METRICS}
             ok[leaf][key] = all(_ok(r) for r in rs)
-        arms = {r["run_id"]: r for r in _read_csv(os.path.join(LOGS_DIR, "arms", leaf,
+        arms = {r["run_id"]: r for r in _read_csv(os.path.join(LOGS_DIR, "Exp2", leaf,
                                                                 "arms_compare.csv"))}
         base[leaf] = {arm: {m: _f(arms[arm].get(m, "")) for m in ablation.METRICS}
                       for arm, _ in BASELINES}
@@ -83,7 +83,7 @@ def _twophase_exact_vs_arms2():
     max_rel = 0.0
     for _, _, leaf in ablation.INSTANCES:
         ab_path = os.path.join(LOGS_DIR, "ablation", leaf, "ablation.csv")
-        arms_path = os.path.join(LOGS_DIR, "arms", leaf, "arms_compare.csv")
+        arms_path = os.path.join(LOGS_DIR, "Exp2", leaf, "arms_compare.csv")
         if not (os.path.exists(ab_path) and os.path.exists(arms_path)):
             continue
         ab_rows = {r["run_id"]: r for r in _read_csv(ab_path)}

@@ -42,7 +42,9 @@ import _bootstrap  # noqa: F401
 
 import argparse
 import io
+import json
 import os
+from dataclasses import asdict, replace
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -98,6 +100,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--adaptive-n", type=int, nargs="*", default=[1, 3],
                     help="同质自適応 的机数,默认两档都跑")
     ap.add_argument("--mode-switch-time", type=float, default=100.0)
+    ap.add_argument("--dwell", type=float, default=None,
+                    help="観測停留 τd [s];缺省 = MissionConfig 默认值。五臂共用同一个 base,同时生效")
+    ap.add_argument("--no-proj-dwell", action="store_true",
+                    help="dwell_at_projection=False(只影响 vrp 臂;lawnmower 恒由 dwell_at_turn 决定)")
     ap.add_argument("--logs-dir", default=None)
     ap.add_argument("--data-dir", default=None)
     ap.add_argument("--no-figure", action="store_true")
@@ -116,6 +122,10 @@ def compare_command(args: argparse.Namespace) -> str:
              f"--max-time {args.max_time:g}",
              f"--mode-switch-time {args.mode_switch_time:g}",
              "--adaptive-n " + " ".join(str(n) for n in args.adaptive_n)]
+    if args.dwell is not None:
+        parts.append(f"--dwell {args.dwell:g}")
+    if args.no_proj_dwell:
+        parts.append("--no-proj-dwell")
     if args.no_figure:
         parts.append("--no-figure")
     return " ".join(parts)
@@ -298,6 +308,15 @@ def plot_arms(visit_times: Dict[str, np.ndarray], n_targets: int, path: str) -> 
     plt.close(fig)
 
 
+def _cfg_dict(cfg) -> Dict[str, Any]:
+    """配置落盘用:dataclass → dict,去掉体积大且各臂相同的场景配置 `sim`。"""
+    d = asdict(cfg)
+    d.pop("sim", None)
+    if isinstance(d.get("base"), dict):
+        d["base"].pop("sim", None)
+    return d
+
+
 # ======================================================================
 def main() -> None:
     args = build_parser().parse_args()
@@ -315,6 +334,11 @@ def main() -> None:
           f"目标 {mw.dataset.n} 个")
 
     base = MissionConfig(max_mission_time_s=args.max_time)
+    if args.dwell is not None:
+        base = replace(base, dwell_time_s=float(args.dwell))
+    if args.no_proj_dwell:
+        base = replace(base, dwell_at_projection=False)
+    arm_cfgs: Dict[str, Any] = {}
     rows: List[Dict[str, Any]] = []
     visit_times: Dict[str, np.ndarray] = {}
     step = 1
@@ -322,6 +346,7 @@ def main() -> None:
     # ---------- 1. 局部VRP(提案) ----------
     step += 1
     print(f"[{step}] vrp(局部VRP,並行)…", end="", flush=True)
+    arm_cfgs["vrp"] = _cfg_dict(base)
     res_vrp = run_mission(base, mw)
     s_vrp = res_vrp.summary()
     print(f" 観測 {s_vrp['visited']}/{s_vrp['n_targets']}  収工 {s_vrp['t_finish_s']:.1f}s")
@@ -333,7 +358,9 @@ def main() -> None:
     # ---------- 2. 二段式全局VRP ----------
     step += 1
     print(f"[{step}] twophase(二段式,逐次)…", end="", flush=True)
-    res_2p = run_twophase(TwoPhaseConfig(base=base), mw)
+    cfg_2p = TwoPhaseConfig(base=base)
+    arm_cfgs["twophase"] = _cfg_dict(cfg_2p)
+    res_2p = run_twophase(cfg_2p, mw)
     s_2p = res_2p.summary()
     print(f" 観測 {s_2p['visited']}/{s_2p['n_targets']}  収工 {s_2p['t_finish_s']:.1f}s")
     save_twophase_result(res_2p, os.path.join(data_dir, "twophase.npz"))
@@ -344,7 +371,10 @@ def main() -> None:
     # ---------- 3. lawnmower ----------
     step += 1
     print(f"[{step}] lawnmower(3 台全覆盖)…", end="", flush=True)
-    res_lm = run_lawnmower(LawnmowerConfig(base=base, n_vehicles=3), mw)
+    cfg_lm = LawnmowerConfig(base=base, n_vehicles=3)
+    arm_cfgs["lawnmower"] = dict(_cfg_dict(cfg_lm),
+                                 vehicle_cfg_dwell_at_projection=cfg_lm.vehicle_cfg.dwell_at_projection)
+    res_lm = run_lawnmower(cfg_lm, mw)
     s_lm = dict(res_lm.summary())
     s_lm.update(lawnmower_cross_method_metrics(res_lm))
     print(f" 観測 {s_lm['visited']}/{s_lm['n_targets']}  収工 {s_lm['t_finish_s']:.1f}s")
@@ -359,6 +389,7 @@ def main() -> None:
         print(f"[{step}] adaptive_n{n}(同质自適応,n={n})…", end="", flush=True)
         cfg_a = AdaptiveConfig(base=base, n_vehicles=n,
                                mode_switch_time_s=args.mode_switch_time)
+        arm_cfgs[f"adaptive_n{n}"] = _cfg_dict(cfg_a)
         res_a = run_adaptive(cfg_a, mw)
         s_a = res_a.summary()
         print(f" 観測 {s_a['visited']}/{s_a['n_targets']}  収工 {s_a['t_finish_s']:.1f}s")
@@ -385,6 +416,10 @@ def main() -> None:
         print(f"⚠ 超时未终止 {len(to)} 个腕:{[r['run_id'] for r in to]} —— "
               "结果不可信,请把 --max-time 调大。")
 
+    cfg_p = os.path.join(logs_dir, "config.json")
+    with open(cfg_p, "w", encoding="utf-8") as f:
+        json.dump({"command": compare_command(args), "arms": arm_cfgs},
+                  f, ensure_ascii=False, indent=2, default=str)
     csv_p = write_metric_csv(rows, os.path.join(logs_dir, "arms_compare.csv"),
                              lead_cols=("run_id", "scenario"), scenarios=ALL_ARMS)
     md_p = write_report(rows, os.path.join(logs_dir, "arms_compare.md"), args)
